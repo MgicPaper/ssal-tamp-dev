@@ -68,6 +68,11 @@ class Settings(BaseSettings):
         return self.app_env == "prod"
 
     @property
+    def secure_cookies(self) -> bool:
+        """Set `Secure` on cookies when served over https or in prod (covers staging)."""
+        return self.is_prod or self.public_base_url.lower().startswith("https://")
+
+    @property
     def dev_login_active(self) -> bool:
         return self.app_env == "dev" and self.dev_login_enabled
 

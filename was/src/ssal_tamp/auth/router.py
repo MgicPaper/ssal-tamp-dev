@@ -29,11 +29,14 @@ from ssal_tamp.auth.session_service import (
 )
 from ssal_tamp.core.config import Settings, get_settings, normalize_origin
 from ssal_tamp.core.db import get_session
-from ssal_tamp.core.errors import AppError, error_response
+from ssal_tamp.core.errors import AppError
 from ssal_tamp.core.security import constant_time_equals, generate_token
 from ssal_tamp.models import User
 from ssal_tamp.schemas.auth import MeResponse
 from ssal_tamp.schemas.common import ApiModel
+
+MAX_CODE_LEN = 1024
+MAX_STATE_LEN = 256
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 dev_router = APIRouter(prefix="/api/auth/dev", tags=["auth-dev"])
@@ -51,11 +54,23 @@ def _redirect(settings: Settings, path: str) -> RedirectResponse:
     return RedirectResponse(base + path, status_code=302)
 
 
+# Codes that may appear in `/?login_error=<CODE>` (ARCHITECTURE.md 3-1). Nothing else is
+# ever put in that URL.
+LOGIN_ERROR_CODES = frozenset({"OAUTH_STATE_INVALID", "KAKAO_LOGIN_FAILED", "KAKAO_NOT_CONFIGURED"})
+
+
+def _login_error_redirect(settings: Settings, err: AppError) -> RedirectResponse:
+    """Login/callback are top-level navigations: send errors back to the SPA as a 302
+    instead of stranding the user on a JSON body."""
+    code = err.code if err.code in LOGIN_ERROR_CODES else "KAKAO_LOGIN_FAILED"
+    return _redirect(settings, f"/?login_error={code}")
+
+
 def _delete_state_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(
         STATE_COOKIE_NAME,
         path=STATE_COOKIE_PATH,
-        secure=settings.is_prod,
+        secure=settings.secure_cookies,
         httponly=True,
         samesite="lax",
     )
@@ -68,7 +83,9 @@ async def kakao_login(
     kakao: KakaoAuthService = Depends(get_kakao_service),
 ) -> RedirectResponse:
     if not kakao.configured:
-        raise kakao_not_configured()
+        response = _login_error_redirect(settings, kakao_not_configured())
+        _delete_state_cookie(response, settings)
+        return response
     state = OAuthState(state=generate_token(), next=safe_next(next))
     response = RedirectResponse(kakao.authorize_url(state.state), status_code=302)
     response.set_cookie(
@@ -76,7 +93,7 @@ async def kakao_login(
         encode_state_cookie(state, settings),
         max_age=STATE_TTL_SECONDS,
         path=STATE_COOKIE_PATH,
-        secure=settings.is_prod,
+        secure=settings.secure_cookies,
         httponly=True,
         samesite="lax",
     )
@@ -86,22 +103,29 @@ async def kakao_login(
 @router.get("/kakao/callback", status_code=302, response_class=RedirectResponse)
 async def kakao_callback(
     request: Request,
-    code: str | None = Query(default=None, max_length=1024),
-    state: str | None = Query(default=None, max_length=256),
-    error: str | None = Query(default=None, max_length=256),
+    # No max_length here: a 422 JSON body would strand the user; oversize values are
+    # handled below as login errors instead.
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
     settings: Settings = Depends(get_settings),
     kakao: KakaoAuthService = Depends(get_kakao_service),
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     try:
         saved = decode_state_cookie(request.cookies.get(STATE_COOKIE_NAME), settings)
-        if saved is None or not state or not constant_time_equals(state, saved.state):
+        if (
+            saved is None
+            or not state
+            or len(state) > MAX_STATE_LEN
+            or not constant_time_equals(state, saved.state)
+        ):
             raise oauth_state_invalid()
         if error is not None:
             # User cancelled consent (error=access_denied) or Kakao refused: no login.
             response = _redirect(settings, saved.next)
         else:
-            if not code:
+            if not code or len(code) > MAX_CODE_LEN:
                 raise kakao_failed()
             profile = await kakao.fetch_profile(code)
             response = _redirect(settings, saved.next)
@@ -114,8 +138,8 @@ async def kakao_callback(
                 previous_token=request.cookies.get(SESSION_COOKIE_NAME),
             )
     except AppError as err:
-        # The state is single-use: clear it on failure too.
-        response = error_response(err.code, err.http_status, err.message)
+        response = _login_error_redirect(settings, err)
+    # The state is single-use: clear it on every outcome.
     _delete_state_cookie(response, settings)
     return response
 
