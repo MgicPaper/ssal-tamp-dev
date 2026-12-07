@@ -126,7 +126,7 @@ Phone                         SPA(/c/:token)                FastAPI             
 
 | 엔드포인트 | 성공 응답 |
 |---|---|
-| `POST /api/store/qr-tokens` body `{"type":"accumulate","count":1}` | `201 {"id": str, "url": str, "expires_at": str}` |
+| `POST /api/store/qr-tokens` body `{"type":"accumulate","count":1}` | `201 {"id": str, "url": str, "expires_at": str, "ttl_seconds": int}` |
 | `GET /api/store/qr-tokens/{id}` | `200 {"id": str, "status": "issued"\|"claimed"\|"expired", "claimed_at": str\|null}` |
 | `GET /api/auth/me` | `200 {"id": str, "nickname": str\|null}` / 비로그인 `401` |
 | `POST /api/auth/logout` | `204` |
@@ -148,6 +148,16 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `COOLDOWN` | 429 | 같은 매장 재적립 쿨타임 |
 | `RATE_LIMITED` | 429 | 요청 과다 |
 | `VALIDATION_ERROR` | 422 | 입력 형식 오류 |
+| `CSRF_REJECTED` | 403 | Origin 불일치 (상태 변경 요청) |
+
+계약 세부 규칙 (확정):
+- **claim 멱등성**: 같은 유저가 이미 자신이 소비한 토큰을 다시 claim하면 재적립 없이 `200`과 현재 카드 상태(`coupon_issued: false`)를 반환한다. 다른 유저가 소비한 토큰이면 `TOKEN_USED`.
+- **목표 달성 시 count**: 응답의 `count`는 차감 **후** 값(예: 목표 10에서 10번째 적립 → `count: 0, coupon_issued: true`). 화면은 `coupon_issued`면 꽉 찬 카드 + 쿠폰 발급 연출 후 현재 count를 보여준다.
+- **COOLDOWN / RATE_LIMITED**: `Retry-After` 헤더(초)를 포함한다. 쿨타임 거절 시 토큰은 소비되지 않는다.
+- **QR 카운트다운**: 클라이언트는 `expires_at` 대신 `ttl_seconds`를 응답 수신 시점부터 세어 시계 오차를 피한다.
+- **타 매장/없는 QR id 조회**: `404 TOKEN_INVALID`로 동일하게 응답한다.
+- **토큰 문자 집합**: `^[A-Za-z0-9_-]{1,128}$` (token_urlsafe).
+- **QR 미리보기**: 유효할 때만 `store`를 노출한다.
 
 ---
 
