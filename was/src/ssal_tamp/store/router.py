@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ssal_tamp.core.config import get_settings
+from ssal_tamp.core.config import Settings, get_settings
 from ssal_tamp.core.db import get_session
 from ssal_tamp.models import Store
 from ssal_tamp.models.base import utcnow
@@ -33,8 +33,8 @@ async def create_qr_token(
     body: QrTokenCreateRequest,
     store: Store = Depends(get_current_store),
     db: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
 ) -> QrTokenCreateResponse:
-    settings = get_settings()
     issued = await qr_tokens.issue_token(db, store, settings, type_=body.type, count=body.count)
     return QrTokenCreateResponse(
         id=issued.row.id,

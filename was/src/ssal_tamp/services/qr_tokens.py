@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ssal_tamp.core.config import Settings
@@ -52,18 +52,49 @@ def token_status(token: QrToken, now: datetime) -> str:
     return STATUS_ISSUED
 
 
+async def lock_store_for_issuance(db: AsyncSession, store_id: int) -> None:
+    """Serialize issuance per store until commit/rollback, so COUNT + INSERT is atomic.
+
+    MySQL: `SELECT ... FOR UPDATE` takes an X lock on the store row; a concurrent issuer
+    for the same store waits here, and its COUNT (first consistent read of its fresh
+    transaction, taken after the lock is granted) sees our committed token.
+    SQLite (tests/dev) ignores FOR UPDATE, so take its database write lock instead with
+    a no-op UPDATE; writers then serialize the same way.
+    """
+    if db.get_bind().dialect.name == "sqlite":
+        await db.execute(update(Store).where(Store.id == store_id).values(id=Store.id))
+    else:
+        await db.execute(select(Store.id).where(Store.id == store_id).with_for_update())
+
+
+async def count_recent(
+    db: AsyncSession, store_id: int, now: datetime
+) -> tuple[int, datetime | None]:
+    """Tokens issued by the store in the rolling window, and the oldest one's time."""
+    recent = select(func.count(), func.min(QrToken.created_at)).where(
+        QrToken.store_id == store_id, QrToken.created_at > now - ISSUE_WINDOW
+    )
+    issued, oldest = (await db.execute(recent)).one()
+    return issued, oldest
+
+
 async def issue_token(
     db: AsyncSession, store: Store, settings: Settings, *, type_: str, count: int
 ) -> IssuedToken:
-    """Create a token for `store`. Enforces the per-store hourly issuance cap.
-    The plaintext token only ever appears in the returned URL."""
+    """Create a token for `store`. Enforces the per-store hourly issuance cap atomically
+    (per-store lock around COUNT + INSERT). Commits. The plaintext token only ever
+    appears in the returned URL."""
+    store_id = store.id
+    # End the transaction the store-key lookup opened: under MySQL REPEATABLE READ its
+    # snapshot predates any lock we take below, so a plain COUNT in it would miss tokens
+    # committed by a concurrent issuer while we waited. (expire_on_commit=False keeps
+    # `store` usable.)
+    await db.commit()
+    await lock_store_for_issuance(db, store_id)
     now = utcnow()
-    window_start = now - ISSUE_WINDOW
-    recent = select(func.count(), func.min(QrToken.created_at)).where(
-        QrToken.store_id == store.id, QrToken.created_at > window_start
-    )
-    issued, oldest = (await db.execute(recent)).one()
+    issued, oldest = await count_recent(db, store_id, now)
     if issued >= settings.qr_issue_limit_per_hour:
+        await db.rollback()  # release the store lock
         # A slot frees up when the oldest token in the window ages out.
         wait = (oldest + ISSUE_WINDOW - now).total_seconds() if oldest else ISSUE_WINDOW.seconds
         err = AppError.rate_limited("QR issuance limit reached for this store")
@@ -73,7 +104,7 @@ async def issue_token(
     plaintext = generate_token()
     row = QrToken(
         token_hash=hash_token(plaintext),
-        store_id=store.id,
+        store_id=store_id,
         type=type_,
         count=count,
         expires_at=now + timedelta(seconds=settings.qr_token_ttl_seconds),

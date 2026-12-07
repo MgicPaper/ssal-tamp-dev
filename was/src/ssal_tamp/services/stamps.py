@@ -19,8 +19,10 @@ Concurrency design (see also the commit message / task report):
   card state (coupon_issued=False) instead of TOKEN_USED / COOLDOWN.
 """
 
+import asyncio
 import logging
 import math
+import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -127,6 +129,8 @@ async def _consume(db: AsyncSession, token_hash: str, user_id: str, now: datetim
 # MySQL "Deadlock found" / "Lock wait timeout exceeded": the transaction (or statement)
 # was rolled back by InnoDB and is safe to retry from scratch.
 RETRYABLE_MYSQL_ERRORS = frozenset({1213, 1205})
+CLAIM_MAX_ATTEMPTS = 3
+_sleep = asyncio.sleep  # indirection so tests can skip the real backoff
 
 
 def is_retryable_lock_error(exc: DBAPIError) -> bool:
@@ -140,24 +144,38 @@ async def claim(db: AsyncSession, user: User, token: str) -> ClaimResult:
     Re-claiming a token this same user already consumed (e.g. a retry after a lost
     response) returns the current card state with coupon_issued=False and stamps nothing.
 
-    A MySQL deadlock / lock-wait timeout (1213/1205) is retried ONCE in a fresh
-    transaction (e.g. two concurrent first-ever stamps by one user at one store racing on
-    the card insert). The retry re-runs every check, so it cannot double-stamp.
+    A MySQL deadlock / lock-wait timeout (1213/1205) is retried, up to CLAIM_MAX_ATTEMPTS
+    attempts in total, each in a fresh transaction after a short jittered backoff (e.g.
+    several concurrent first-ever stamps by one user at one store racing on the card
+    insert). Every attempt re-runs all checks, so a retry cannot double-stamp; any other
+    error, or the last lock error, surfaces unchanged.
     """
     user_id = user.id  # rollback expires ORM objects; never touch `user` after one
-    for attempt in (1, 2):
+    for attempt in range(1, CLAIM_MAX_ATTEMPTS + 1):
         try:
             return await _claim(db, user_id, token)
         except DBAPIError as exc:
             await db.rollback()
-            if attempt == 1 and is_retryable_lock_error(exc):
-                logger.warning("claim hit MySQL lock error %s; retrying once", exc.orig.args[0])
+            if attempt < CLAIM_MAX_ATTEMPTS and is_retryable_lock_error(exc):
+                logger.warning(
+                    "claim hit MySQL lock error %s (attempt %d/%d); retrying",
+                    exc.orig.args[0],
+                    attempt,
+                    CLAIM_MAX_ATTEMPTS,
+                )
+                await _sleep(_backoff(attempt))
                 continue
             raise
         except Exception:
             await db.rollback()
             raise
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _backoff(attempt: int) -> float:
+    """Jittered backoff so colliding claims don't retry in lockstep: ~10-50 ms, then
+    ~20-100 ms. Not used for security, so `random` is fine."""
+    return random.uniform(0.01, 0.05) * attempt  # noqa: S311
 
 
 async def _replay(db: AsyncSession, store: Store, card: StampCard | None) -> ClaimResult:
