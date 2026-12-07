@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "ssal-tamp: one-time QR stamp service (FastAPI backend)"
 readme = "README.md"
 authors = [
-    { name = "MagicPaper", email = "sanjoon0304@gamil.com" }
+    { name = "MagicPaper", email = "sanjoon0304@gmail.com" }
 ]
 requires-python = ">=3.14"
 dependencies = [
