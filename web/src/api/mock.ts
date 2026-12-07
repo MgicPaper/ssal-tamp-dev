@@ -5,12 +5,19 @@
 //   invalid   -> TOKEN_INVALID (preview valid:false, claim 404)
 //   expired   -> TOKEN_EXPIRED (preview valid:false, claim 410)
 //   used      -> TOKEN_USED    (preview valid:false, claim 409)
-//   cooldown  -> preview valid, claim 429 COOLDOWN
-//   ratelimit -> preview valid, claim 429 RATE_LIMITED
+//   used      -> consumed by *another* user: claim 409 TOKEN_USED
+//   reclaim   -> already consumed by *this* user: preview TOKEN_USED, claim 200
+//                with the current card and coupon_issued:false (idempotent)
+//   cooldown  -> preview valid, claim 429 COOLDOWN, Retry-After: 600 (token not consumed)
+//   ratelimit -> preview valid, claim 429 RATE_LIMITED, Retry-After: 30
 //   badinput  -> preview valid, claim 422 VALIDATION_ERROR
-//   goal      -> preview valid, claim completes the card and issues a coupon
+//   csrf      -> preview valid, claim 403 CSRF_REJECTED
+//   goal      -> preview valid, claim completes the card: coupon issued, count
+//                returned post-reset (0)
 //   anything else -> valid, one-time token for "데모 카페"
-// Store keys: any non-empty key works except "invalid" (-> STORE_KEY_INVALID).
+// Re-claiming any token this user already consumed is idempotent (200).
+// Store keys: any non-empty key works; "invalid" -> STORE_KEY_INVALID,
+// "short" -> 20 s TTL so expiry can be demoed.
 
 import {
   ApiError,
@@ -38,12 +45,13 @@ const ERROR_STATUS: Record<ErrorCode, number> = {
   COOLDOWN: 429,
   RATE_LIMITED: 429,
   VALIDATION_ERROR: 422,
+  CSRF_REJECTED: 403,
   NETWORK: 0,
   UNKNOWN: 500,
 };
 
-function fail(code: ErrorCode, message: string = code): never {
-  throw new ApiError(ERROR_STATUS[code], code, message);
+function fail(code: ErrorCode, message: string = code, retryAfterSec: number | null = null): never {
+  throw new ApiError(ERROR_STATUS[code], code, message, retryAfterSec);
 }
 
 function delay<T>(value: () => T, signal?: AbortSignal, ms = 250): Promise<T> {
@@ -76,12 +84,14 @@ interface MockToken {
   claimedAt: number | null;
 }
 
-const TOKEN_TTL_MS = 5 * 60 * 1000;
+const TOKEN_TTL_SEC = 5 * 60;
+const SHORT_TTL_SEC = 20;
 
 const state = {
   me: null as Me | null,
   tokens: new Map<string, MockToken>(), // by id
-  usedAdHoc: new Set<string>(), // ad-hoc /c/<anything> tokens already consumed
+  /** Ad-hoc /c/<anything> tokens consumed by the (single) mock user -> store id. */
+  consumedByMe: new Map<string, keyof typeof STORES>([["reclaim", "demo"]]),
   cards: new Map<string, number>([
     ["demo", 3],
     ["bakery", 7],
@@ -102,14 +112,12 @@ function findIssued(token: string): MockToken | undefined {
 function tokenReason(token: string): Exclude<QrPreview["reason"], null> | null {
   if (token === "invalid") return "TOKEN_INVALID";
   if (token === "expired") return "TOKEN_EXPIRED";
-  if (token === "used") return "TOKEN_USED";
+  if (token === "used" || state.consumedByMe.has(token)) return "TOKEN_USED";
   const issued = findIssued(token);
   if (issued) {
     if (issued.claimedAt !== null) return "TOKEN_USED";
     if (Date.now() >= issued.expiresAt) return "TOKEN_EXPIRED";
-    return null;
   }
-  if (state.usedAdHoc.has(token)) return "TOKEN_USED";
   return null;
 }
 
@@ -125,33 +133,43 @@ function requireStoreKey(key: string): void {
 function doClaim(token: string): ClaimResult {
   requireLogin();
   if (token === "badinput") fail("VALIDATION_ERROR");
+  if (token === "csrf") fail("CSRF_REJECTED");
+
+  // Idempotency: the same user re-claiming a token they consumed gets the
+  // current card state, no new stamp, coupon_issued:false.
+  const mine = state.consumedByMe.get(token);
+  if (mine) {
+    const s = STORES[mine]!;
+    return { store: storeRef(mine), count: state.cards.get(mine) ?? 0, goal: s.goal, coupon_issued: false };
+  }
+
   const reason = tokenReason(token);
   if (reason) fail(reason);
-  if (token === "cooldown") fail("COOLDOWN");
-  if (token === "ratelimit") fail("RATE_LIMITED");
+  // Rejected cooldown / rate limit does not consume the token.
+  if (token === "cooldown") fail("COOLDOWN", "cooldown", 600);
+  if (token === "ratelimit") fail("RATE_LIMITED", "rate limited", 30);
 
   const issued = findIssued(token);
   const storeId: keyof typeof STORES = issued?.storeId ?? "demo";
   const store = STORES[storeId]!;
   if (issued) issued.claimedAt = Date.now();
-  else state.usedAdHoc.add(token);
+  state.consumedByMe.set(token, storeId);
 
   let count = (state.cards.get(storeId) ?? 0) + 1;
   if (token === "goal") count = store.goal;
   let coupon_issued = false;
   if (count >= store.goal) {
+    // Contract: count is the post-reset value when a coupon is issued.
     coupon_issued = true;
-    count = store.goal;
+    count -= store.goal;
     state.coupons.unshift({
       id: randomToken(8),
       store: storeRef(storeId),
       status: "active",
       issued_at: new Date().toISOString(),
     });
-    state.cards.set(storeId, 0);
-  } else {
-    state.cards.set(storeId, count);
   }
+  state.cards.set(storeId, count);
   return { store: storeRef(storeId), count, goal: store.goal, coupon_issued };
 }
 
@@ -159,15 +177,21 @@ export const mockApi: Api = {
   issueQrToken: (storeKey, signal) =>
     delay(() => {
       requireStoreKey(storeKey);
+      const ttl = storeKey === "short" ? SHORT_TTL_SEC : TOKEN_TTL_SEC;
       const t: MockToken = {
         id: randomToken(9),
         token: randomToken(32),
         storeId: "demo",
-        expiresAt: Date.now() + TOKEN_TTL_MS,
+        expiresAt: Date.now() + ttl * 1000,
         claimedAt: null,
       };
       state.tokens.set(t.id, t);
-      return { id: t.id, url: `${location.origin}/c/${t.token}`, expires_at: new Date(t.expiresAt).toISOString() };
+      return {
+        id: t.id,
+        url: `${location.origin}/c/${t.token}`,
+        expires_at: new Date(t.expiresAt).toISOString(),
+        ttl_seconds: ttl,
+      };
     }, signal),
 
   getQrTokenState: (storeKey, id, signal) =>
@@ -190,7 +214,8 @@ export const mockApi: Api = {
     delay(() => {
       const reason = tokenReason(token);
       const issued = findIssued(token);
-      const store = reason === "TOKEN_INVALID" ? null : storeRef(issued?.storeId ?? "demo");
+      // Contract: store is exposed only when the token is valid.
+      const store = reason === null ? storeRef(issued?.storeId ?? "demo") : null;
       return { store, valid: reason === null, reason };
     }, signal),
 
@@ -231,5 +256,4 @@ export function mockSimulateScan(id: string): void {
   const t = state.tokens.get(id);
   if (!t || t.claimedAt !== null || Date.now() >= t.expiresAt) return;
   t.claimedAt = Date.now();
-  state.usedAdHoc.add(t.token);
 }

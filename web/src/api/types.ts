@@ -12,6 +12,8 @@ export interface QrTokenIssued {
   id: string;
   url: string;
   expires_at: string;
+  /** Count down from this, starting when the response arrives (avoids client clock skew). */
+  ttl_seconds: number;
 }
 
 export interface QrTokenState {
@@ -71,6 +73,7 @@ export type ErrorCode =
   | "COOLDOWN"
   | "RATE_LIMITED"
   | "VALIDATION_ERROR"
+  | "CSRF_REJECTED"
   // client-side only:
   | "NETWORK"
   | "UNKNOWN";
@@ -78,12 +81,15 @@ export type ErrorCode =
 export class ApiError extends Error {
   readonly status: number;
   readonly code: ErrorCode;
+  /** Parsed `Retry-After` header in seconds (sent with COOLDOWN / RATE_LIMITED). */
+  readonly retryAfterSec: number | null;
 
-  constructor(status: number, code: ErrorCode, message: string) {
+  constructor(status: number, code: ErrorCode, message: string, retryAfterSec: number | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
