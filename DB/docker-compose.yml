@@ -1,0 +1,41 @@
+# Local development MySQL for ssal-tamp, managed separately from the app stack.
+#
+#   cp DB/.env.example DB/.env      # then set both passwords yourself
+#   docker compose -f DB/docker-compose.yml --env-file DB/.env up -d
+#
+# The app stack connects to it through DB/compose.external-db.yml (see DB/README.md).
+name: ssaltamp-db
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: ssaltamp-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in DB/.env}
+      # Created on first start, with ALL privileges on this database only.
+      MYSQL_DATABASE: ${MYSQL_APP_DATABASE:-ssaltamp}
+      MYSQL_USER: ${MYSQL_APP_USER:-ssaltamp_app}
+      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD:?set MYSQL_APP_PASSWORD in DB/.env}
+      TZ: UTC
+    ports:
+      # This PC only. Phones reach the API through nginx, never the database.
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./conf/my.cnf:/etc/mysql/conf.d/ssaltamp.cnf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mysql-data:
+    name: ssaltamp-mysql-data

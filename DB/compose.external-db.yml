@@ -1,15 +1,14 @@
-# Override: use the existing standalone MySQL container `ssaltamp-sql` instead of the
-# bundled `mysql` service. Add it after the base and dev/prod files:
+# Override: run the app stack against the separately managed `ssaltamp-mysql` container
+# (DB/docker-compose.yml) instead of the bundled `mysql` service. Pass DB/.env as a
+# second env file so the app uses the same credentials the database was created with:
 #
 #   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml \
-#     -f DB/compose.external-db.yml --env-file deploy/.env up -d --build
+#     -f DB/compose.external-db.yml --env-file deploy/.env --env-file DB/.env up -d --build
 #
-# The app containers reach the host's published 3306 through host.docker.internal.
-# Requires EXT_DB_USER / EXT_DB_PASSWORD (and optionally EXT_DB_NAME, EXT_DB_HOST,
-# EXT_DB_PORT) in deploy/.env. See DB/README.md.
+# The app containers reach the host's 127.0.0.1:3306 through host.docker.internal.
 
 x-ext-db-url: &ext-db-url
-  DATABASE_URL: mysql+aiomysql://${EXT_DB_USER:?set EXT_DB_USER in deploy/.env}:${EXT_DB_PASSWORD:?set EXT_DB_PASSWORD in deploy/.env}@${EXT_DB_HOST:-host.docker.internal}:${EXT_DB_PORT:-3306}/${EXT_DB_NAME:-ssaltamp}?charset=utf8mb4
+  DATABASE_URL: mysql+aiomysql://${MYSQL_APP_USER:-ssaltamp_app}:${MYSQL_APP_PASSWORD:?pass --env-file DB/.env}@${EXT_DB_HOST:-host.docker.internal}:${MYSQL_HOST_PORT:-3306}/${MYSQL_APP_DATABASE:-ssaltamp}?charset=utf8mb4
 
 services:
   # Keep the bundled MySQL out of `up` (only started with --profile bundled-db).
