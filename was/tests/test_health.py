@@ -25,7 +25,7 @@ async def test_routers_mounted_but_empty(client: AsyncClient) -> None:
         r.prefix for r in (auth_router, store_router, stamps_router, me_router, public_router)
     }
     assert prefixes == {"/api/auth", "/api/store", "/api/stamps", "/api/me", "/api/public"}
-    # Endpoint logic belongs to other tasks; unknown paths use the error format.
-    res = await client.get("/api/me/stamp-cards")
+    # Unknown paths use the error format.
+    res = await client.get("/api/me/does-not-exist")
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "NOT_FOUND"

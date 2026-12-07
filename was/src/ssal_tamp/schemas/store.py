@@ -10,14 +10,16 @@ QrTokenStatusValue = Literal["issued", "claimed", "expired"]
 
 class QrTokenCreateRequest(ApiModel):
     type: QrTokenType = "accumulate"
-    # Upper bound is a guess for the demo; caps damage from a leaked store key.
-    count: int = Field(default=1, ge=1, le=10)
+    # Demo: only 1 stamp per token. The column stays for multi-stamp tokens later.
+    count: int = Field(default=1, ge=1, le=1)
 
 
 class QrTokenCreateResponse(ApiModel):
     id: str
     url: str
     expires_at: AwareDatetime
+    # Lets the POS countdown run without trusting its own clock.
+    ttl_seconds: int
 
 
 class QrTokenStatusResponse(ApiModel):

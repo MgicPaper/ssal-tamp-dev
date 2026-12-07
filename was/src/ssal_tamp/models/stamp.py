@@ -18,6 +18,8 @@ class StampCard(Base):
         BigIntPK, ForeignKey("stores.id"), primary_key=True, autoincrement=False
     )
     count: Mapped[int] = mapped_column(default=0)
+    # Time of the last stamp; read under the row lock (SELECT ... FOR UPDATE) for cooldown.
+    last_stamped_at: Mapped[datetime | None]
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
 

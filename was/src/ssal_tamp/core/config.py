@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     qr_token_ttl_seconds: int = 300
     session_ttl_days: int = Field(default=60, ge=1)
 
+    # Max QR tokens one store may issue per rolling hour (caps damage from a leaked key).
+    qr_issue_limit_per_hour: int = 120
+
     # Extra origins accepted by the CSRF Origin check, comma-separated
     # (e.g. "http://127.0.0.1:5173"). PUBLIC_BASE_URL's origin is always accepted, and in
     # dev http://localhost:5173 / http://127.0.0.1:5173 are too.
