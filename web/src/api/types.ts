@@ -12,6 +12,8 @@ export interface QrTokenIssued {
   id: string;
   url: string;
   expires_at: string;
+  /** Count down from this, starting when the response arrives (avoids client clock skew). */
+  ttl_seconds: number;
 }
 
 export interface QrTokenState {
@@ -71,19 +73,34 @@ export type ErrorCode =
   | "COOLDOWN"
   | "RATE_LIMITED"
   | "VALIDATION_ERROR"
+  | "CSRF_REJECTED"
+  | "OAUTH_STATE_INVALID"
+  | "KAKAO_LOGIN_FAILED"
+  | "KAKAO_NOT_CONFIGURED"
   // client-side only:
   | "NETWORK"
   | "UNKNOWN";
 
+/** Codes the backend sends to the SPA as `/?login_error=<code>` after a failed Kakao login. */
+export const LOGIN_ERROR_CODES = ["OAUTH_STATE_INVALID", "KAKAO_LOGIN_FAILED", "KAKAO_NOT_CONFIGURED"] as const;
+export type LoginErrorCode = (typeof LOGIN_ERROR_CODES)[number];
+
+export function isLoginErrorCode(value: string | null): value is LoginErrorCode {
+  return value !== null && (LOGIN_ERROR_CODES as readonly string[]).includes(value);
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: ErrorCode;
+  /** Parsed `Retry-After` header in seconds (sent with COOLDOWN / RATE_LIMITED). */
+  readonly retryAfterSec: number | null;
 
-  constructor(status: number, code: ErrorCode, message: string) {
+  constructor(status: number, code: ErrorCode, message: string, retryAfterSec: number | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 

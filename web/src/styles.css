@@ -395,3 +395,40 @@ input {
 .mock-tools {
   margin-top: 8px;
 }
+
+.result-complete {
+  border: 6px double var(--fg);
+}
+
+.result-next {
+  margin-top: 16px;
+}
+
+.result-next-h {
+  margin: 0 0 4px;
+  font-size: 1.2rem;
+}
+
+.coupon-burst {
+  display: block;
+  font-size: 2.2rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .coupon-burst {
+    animation: burst 0.8s ease-out;
+  }
+  @keyframes burst {
+    0% {
+      transform: scale(0.2) rotate(-20deg);
+      opacity: 0;
+    }
+    70% {
+      transform: scale(1.25) rotate(6deg);
+      opacity: 1;
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
+}

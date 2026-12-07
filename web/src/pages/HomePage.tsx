@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Coupon, type CouponStatus, type Me, type Promotion, type StampCard } from "../api";
+import { useNavigate, useSearchParams } from "react-router";
+import { api, isLoginErrorCode, type Coupon, type CouponStatus, type Me, type Promotion, type StampCard } from "../api";
 import { KakaoLoginButton } from "../components/KakaoLoginButton";
 import { LiveStatus } from "../components/LiveStatus";
 import { StampGrid } from "../components/StampGrid";
-import { errorCode, errorMessage, formatDate, isAbort } from "../lib/messages";
+import { ERROR_MESSAGES, errorCode, errorMessage, formatDate, isAbort } from "../lib/messages";
 
 type Load<T> = { state: "loading" } | { state: "ok"; data: T } | { state: "error"; message: string };
 
@@ -22,7 +23,23 @@ export function HomePage() {
   const [coupons, setCoupons] = useState<Load<Coupon[]>>({ state: "loading" });
   const [reload, setReload] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const [notice, setNotice] = useState<{ tone: "info" | "error"; text: string }>({ tone: "info", text: "" });
+
+  // `/?login_error=<CODE>` from a failed Kakao callback. Set after mount so the
+  // already-mounted live region announces it. Only known codes map to a fixed
+  // message; the raw query value is never rendered. The parameter is then
+  // removed (history.replaceState via the router, keeping its location in sync).
+  useEffect(() => {
+    if (!searchParams.has("login_error")) return;
+    const code = searchParams.get("login_error");
+    if (isLoginErrorCode(code)) setNotice({ tone: "error", text: ERROR_MESSAGES[code] });
+    const next = new URLSearchParams(searchParams);
+    next.delete("login_error");
+    const search = next.toString();
+    navigate({ pathname: "/", search: search ? `?${search}` : "", hash: window.location.hash }, { replace: true });
+  }, [searchParams, navigate]);
 
   useEffect(() => {
     const ac = new AbortController();

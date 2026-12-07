@@ -7,11 +7,13 @@ import { errorCode, errorMessage, formatDate, isAbort } from "../lib/messages";
 
 const POLL_MS = 2000;
 
+/** Monotonic clock (ms) ticking while active; immune to wall-clock changes. */
 function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    setNow(performance.now());
+    const t = setInterval(() => setNow(performance.now()), 250);
     return () => clearInterval(t);
   }, [active]);
   return now;
@@ -27,14 +29,16 @@ export function StorePage() {
   const [storeKey, setStoreKey] = useState("");
   const [issuing, setIssuing] = useState(false);
   const [qr, setQr] = useState<QrTokenIssued | null>(null);
+  // Local deadline on the performance.now() clock: ttl_seconds counted from when
+  // the response arrived, so a skewed device clock cannot distort the countdown.
+  const [deadline, setDeadline] = useState<number | null>(null);
   const [status, setStatus] = useState<QrTokenStatus | null>(null);
   const [claimedAt, setClaimedAt] = useState<string | null>(null);
   const [error, setError] = useState("");
   const issueAbort = useRef<AbortController | null>(null);
 
   const now = useNow(status === "issued");
-  const expiresMs = qr ? Date.parse(qr.expires_at) : NaN;
-  const remaining = Number.isNaN(expiresMs) ? null : expiresMs - now;
+  const remaining = deadline === null ? null : deadline - now;
 
   // Poll the token state every ~2s until claimed/expired; stop on unmount or new QR.
   useEffect(() => {
@@ -96,6 +100,10 @@ export function StorePage() {
     setError("");
     try {
       const res = await api.issueQrToken(key, ac.signal);
+      const receivedAt = performance.now();
+      setDeadline(
+        typeof res.ttl_seconds === "number" && Number.isFinite(res.ttl_seconds) ? receivedAt + res.ttl_seconds * 1000 : null,
+      );
       setQr(res);
       setStatus("issued");
       setClaimedAt(null);

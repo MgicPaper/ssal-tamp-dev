@@ -4,7 +4,7 @@ import { api, ApiError, type ClaimResult, type ErrorCode, type StoreRef } from "
 import { KakaoLoginButton } from "../components/KakaoLoginButton";
 import { LiveStatus } from "../components/LiveStatus";
 import { StampGrid } from "../components/StampGrid";
-import { ERROR_MESSAGES, errorCode, isAbort, isRetryable } from "../lib/messages";
+import { ERROR_MESSAGES, errorCode, errorMessage, isAbort, isRetryable } from "../lib/messages";
 
 // token_urlsafe(32) produces 43 chars of [A-Za-z0-9_-]; allow some slack.
 const TOKEN_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -37,11 +37,19 @@ function claimOnce(token: string): Promise<ClaimResult> {
 
 type Phase =
   | { kind: "loading" }
-  | { kind: "invalid"; code: ErrorCode }
+  | { kind: "invalid"; code: ErrorCode; message: string; offerLogin?: boolean }
   | { kind: "login" }
   | { kind: "claiming" }
   | { kind: "success"; result: ClaimResult }
-  | { kind: "error"; code: ErrorCode };
+  | { kind: "error"; code: ErrorCode; message: string };
+
+function invalid(code: ErrorCode): Phase {
+  return { kind: "invalid", code, message: ERROR_MESSAGES[code] };
+}
+
+function failed(err: unknown): Phase {
+  return { kind: "error", code: errorCode(err), message: errorMessage(err) };
+}
 
 export function ClaimPage() {
   const { token = "" } = useParams();
@@ -62,7 +70,7 @@ export function ClaimPage() {
         return;
       }
       if (!TOKEN_RE.test(token)) {
-        setPhase({ kind: "invalid", code: "TOKEN_INVALID" });
+        setPhase(invalid("TOKEN_INVALID"));
         return;
       }
       setPhase({ kind: "loading" });
@@ -70,22 +78,35 @@ export function ClaimPage() {
       const [preview, me] = await Promise.allSettled([api.previewQr(token, ac.signal), api.me(ac.signal)]);
       if (!alive) return;
 
+      let previewReason: ErrorCode | null = null;
       if (preview.status === "fulfilled") {
         if (preview.value.store) setStore(preview.value.store);
-        if (!preview.value.valid) {
-          setPhase({ kind: "invalid", code: preview.value.reason ?? "TOKEN_INVALID" });
-          return;
-        }
+        if (!preview.value.valid) previewReason = preview.value.reason ?? "TOKEN_INVALID";
       } else if (preview.reason instanceof ApiError && preview.reason.code.startsWith("TOKEN_")) {
         // Tolerate a backend that answers the preview with a 4xx instead of valid:false.
-        setPhase({ kind: "invalid", code: preview.reason.code });
-        return;
+        previewReason = preview.reason.code;
       }
       // Any other preview failure (network, rate limit) is non-fatal: claim decides.
 
+      const loggedIn = me.status === "fulfilled";
+      // TOKEN_USED may be *our own* earlier claim (e.g. reload after success):
+      // claim is idempotent for the same user, so a logged-in user still claims
+      // and the server answers 200 (ours) or TOKEN_USED (someone else's).
+      if (previewReason && !(previewReason === "TOKEN_USED" && loggedIn)) {
+        // Logged out + TOKEN_USED: it may be this user's own claim from another
+        // browser/session, so offer login to see the (idempotent) result.
+        const loggedOut = me.status === "rejected" && errorCode(me.reason) === "UNAUTHORIZED";
+        setPhase({
+          kind: "invalid",
+          code: previewReason,
+          message: ERROR_MESSAGES[previewReason],
+          offerLogin: previewReason === "TOKEN_USED" && loggedOut,
+        });
+        return;
+      }
+
       if (me.status === "rejected") {
-        const code = errorCode(me.reason);
-        setPhase(code === "UNAUTHORIZED" ? { kind: "login" } : { kind: "error", code });
+        setPhase(errorCode(me.reason) === "UNAUTHORIZED" ? { kind: "login" } : failed(me.reason));
         return;
       }
 
@@ -99,14 +120,13 @@ export function ClaimPage() {
         if (!alive || isAbort(e)) return;
         const code = errorCode(e);
         if (code === "UNAUTHORIZED") setPhase({ kind: "login" });
-        else if (code === "TOKEN_INVALID" || code === "TOKEN_EXPIRED" || code === "TOKEN_USED")
-          setPhase({ kind: "invalid", code });
-        else setPhase({ kind: "error", code });
+        else if (code === "TOKEN_INVALID" || code === "TOKEN_EXPIRED" || code === "TOKEN_USED") setPhase(invalid(code));
+        else setPhase(failed(e));
       }
     }
 
     run().catch((e: unknown) => {
-      if (alive && !isAbort(e)) setPhase({ kind: "error", code: errorCode(e) });
+      if (alive && !isAbort(e)) setPhase(failed(e));
     });
     return () => {
       alive = false;
@@ -144,13 +164,15 @@ export function ClaimPage() {
       const r = phase.result;
       status = {
         tone: "success",
-        text: `${r.store.name} 스탬프 ${r.count}/${r.goal} 적립 완료!${r.coupon_issued ? " 쿠폰이 발급됐어요." : ""}`,
+        text: r.coupon_issued
+          ? `${r.store.name} 스탬프 ${r.goal}개를 모두 모았어요! 쿠폰이 발급됐어요. 새 카드는 ${r.count}/${r.goal}이에요.`
+          : `${r.store.name} 스탬프 ${r.count}/${r.goal} 적립 완료!`,
       };
       break;
     }
     case "invalid":
     case "error":
-      status = { tone: "error", text: ERROR_MESSAGES[phase.code] };
+      status = { tone: "error", text: phase.message };
       break;
   }
 
@@ -169,7 +191,41 @@ export function ClaimPage() {
         </div>
       )}
 
-      {phase.kind === "success" && (
+      {phase.kind === "success" && phase.result.coupon_issued && (
+        <>
+          {/* count is the post-reset value: show the completed card first, then the new one. */}
+          <section className="card result result-complete" aria-label="완성한 스탬프 카드">
+            <p className="big-count">
+              <strong>{phase.result.goal}</strong>
+              <span aria-hidden="true"> / </span>
+              <span className="sr-only">개 모음, 목표 </span>
+              {phase.result.goal}
+            </p>
+            <StampGrid count={phase.result.goal} goal={phase.result.goal} highlightLast />
+            <p className="coupon-banner">
+              <span className="coupon-burst" aria-hidden="true">
+                🎉🎁🎉
+              </span>
+              <strong>축하해요! 쿠폰이 발급됐어요.</strong> 쿠폰함에서 확인하세요.
+            </p>
+          </section>
+          <section className="card result result-next" aria-label="새 스탬프 카드">
+            <h2 className="result-next-h">새 카드</h2>
+            <p className="big-count">
+              <strong>{phase.result.count}</strong>
+              <span aria-hidden="true"> / </span>
+              <span className="sr-only">개 모음, 목표 </span>
+              {phase.result.goal}
+            </p>
+            <StampGrid count={phase.result.count} goal={phase.result.goal} highlightLast />
+            <Link className="btn btn-secondary" to="/">
+              내 스탬프·쿠폰 보기
+            </Link>
+          </section>
+        </>
+      )}
+
+      {phase.kind === "success" && !phase.result.coupon_issued && (
         <section className="card result" aria-label="적립 결과">
           <p className="big-count">
             <strong>{phase.result.count}</strong>
@@ -178,16 +234,17 @@ export function ClaimPage() {
             {phase.result.goal}
           </p>
           <StampGrid count={phase.result.count} goal={phase.result.goal} highlightLast />
-          {phase.result.coupon_issued && (
-            <p className="coupon-banner">
-              <span aria-hidden="true">🎁 </span>
-              <strong>축하해요! 쿠폰이 발급됐어요.</strong> 쿠폰함에서 확인하세요.
-            </p>
-          )}
           <Link className="btn btn-secondary" to="/">
             내 스탬프·쿠폰 보기
           </Link>
         </section>
+      )}
+
+      {phase.kind === "invalid" && phase.offerLogin && (
+        <div className="stack">
+          <p className="hint">직접 적립하신 QR이라면 로그인해서 적립 결과를 확인할 수 있어요.</p>
+          <KakaoLoginButton next={`/c/${token}`} onMockLoggedIn={() => setAttempt((n) => n + 1)} />
+        </div>
       )}
 
       {phase.kind === "error" && isRetryable(phase.code) && (

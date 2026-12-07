@@ -9,10 +9,25 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "COOLDOWN",
   "RATE_LIMITED",
   "VALIDATION_ERROR",
+  "CSRF_REJECTED",
+  "OAUTH_STATE_INVALID",
+  "KAKAO_LOGIN_FAILED",
+  "KAKAO_NOT_CONFIGURED",
 ]);
+
+/** `Retry-After` is either delta-seconds or an HTTP-date. */
+function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return null;
+  return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
 
 function fallbackCode(status: number): ErrorCode {
   if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "CSRF_REJECTED";
   if (status === 422) return "VALIDATION_ERROR";
   if (status === 429) return "RATE_LIMITED";
   return "UNKNOWN";
@@ -68,7 +83,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         ? (err.code as ErrorCode)
         : fallbackCode(res.status);
     const message = typeof err?.message === "string" ? err.message : res.statusText;
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, parseRetryAfter(res.headers.get("Retry-After")));
   }
   return data as T;
 }
