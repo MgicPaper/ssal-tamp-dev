@@ -149,6 +149,11 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `RATE_LIMITED` | 429 | 요청 과다 |
 | `VALIDATION_ERROR` | 422 | 입력 형식 오류 |
 | `CSRF_REJECTED` | 403 | Origin 불일치 (상태 변경 요청) |
+| `OAUTH_STATE_INVALID` | 400 | 로그인 state 없음/불일치/만료 |
+| `KAKAO_LOGIN_FAILED` | 502 | 카카오 토큰/프로필 조회 실패 |
+| `KAKAO_NOT_CONFIGURED` | 503 | 서버에 카카오 키 미설정 |
+
+카카오 로그인/콜백은 브라우저 페이지 이동이므로 위 3개 코드는 JSON이 아니라 `302 /?login_error=<code>`로 전달한다 (SPA가 배너로 안내).
 
 계약 세부 규칙 (확정):
 - **claim 멱등성**: 같은 유저가 이미 자신이 소비한 토큰을 다시 claim하면 재적립 없이 `200`과 현재 카드 상태(`coupon_issued: false`)를 반환한다. 다른 유저가 소비한 토큰이면 `TOKEN_USED`.
