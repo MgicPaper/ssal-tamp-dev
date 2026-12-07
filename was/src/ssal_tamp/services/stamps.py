@@ -19,13 +19,14 @@ Concurrency design (see also the commit message / task report):
   card state (coupon_issued=False) instead of TOKEN_USED / COOLDOWN.
 """
 
+import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects import mysql, sqlite
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ssal_tamp.core.errors import AppError, ErrorCode
@@ -35,6 +36,8 @@ from ssal_tamp.models.base import utcnow
 from ssal_tamp.models.coupon import COUPON_ACTIVE, COUPON_EXPIRED
 from ssal_tamp.services import qr_tokens
 from ssal_tamp.services.qr_tokens import is_well_formed, token_state
+
+logger = logging.getLogger(__name__)
 
 _ERRORS = {
     ErrorCode.TOKEN_USED: AppError.token_used,
@@ -121,17 +124,40 @@ async def _consume(db: AsyncSession, token_hash: str, user_id: str, now: datetim
     raise _state_error(token_state(row, now) or ErrorCode.TOKEN_USED)
 
 
+# MySQL "Deadlock found" / "Lock wait timeout exceeded": the transaction (or statement)
+# was rolled back by InnoDB and is safe to retry from scratch.
+RETRYABLE_MYSQL_ERRORS = frozenset({1213, 1205})
+
+
+def is_retryable_lock_error(exc: DBAPIError) -> bool:
+    args = getattr(exc.orig, "args", ())
+    return bool(args) and args[0] in RETRYABLE_MYSQL_ERRORS
+
+
 async def claim(db: AsyncSession, user: User, token: str) -> ClaimResult:
     """Consume `token` for `user` and add a stamp. Commits on success, rolls back otherwise.
 
     Re-claiming a token this same user already consumed (e.g. a retry after a lost
     response) returns the current card state with coupon_issued=False and stamps nothing.
+
+    A MySQL deadlock / lock-wait timeout (1213/1205) is retried ONCE in a fresh
+    transaction (e.g. two concurrent first-ever stamps by one user at one store racing on
+    the card insert). The retry re-runs every check, so it cannot double-stamp.
     """
-    try:
-        return await _claim(db, user, token)
-    except Exception:
-        await db.rollback()
-        raise
+    user_id = user.id  # rollback expires ORM objects; never touch `user` after one
+    for attempt in (1, 2):
+        try:
+            return await _claim(db, user_id, token)
+        except DBAPIError as exc:
+            await db.rollback()
+            if attempt == 1 and is_retryable_lock_error(exc):
+                logger.warning("claim hit MySQL lock error %s; retrying once", exc.orig.args[0])
+                continue
+            raise
+        except Exception:
+            await db.rollback()
+            raise
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 async def _replay(db: AsyncSession, store: Store, card: StampCard | None) -> ClaimResult:
@@ -147,7 +173,7 @@ async def _replay(db: AsyncSession, store: Store, card: StampCard | None) -> Cla
     return result
 
 
-async def _claim(db: AsyncSession, user: User, token: str) -> ClaimResult:
+async def _claim(db: AsyncSession, user_id: str, token: str) -> ClaimResult:
     if not is_well_formed(token):
         raise AppError.token_invalid()
     token_hash = hash_token(token)
@@ -158,19 +184,19 @@ async def _claim(db: AsyncSession, user: User, token: str) -> ClaimResult:
     if found is None:
         raise AppError.token_invalid()
     qr, store = found
-    if qr.used_at is not None and qr.used_by == user.id:
-        card = await db.get(StampCard, (user.id, store.id))
+    if qr.used_at is not None and qr.used_by == user_id:
+        card = await db.get(StampCard, (user_id, store.id))
         return await _replay(db, store, card)
     if (code := token_state(qr, now)) is not None:
         raise _state_error(code)
 
     # 2) Lock the (user, store) card, re-read the token with a locking read (a concurrent
     #    claim may have committed meanwhile), then check cooldown BEFORE consuming.
-    card = await _lock_card(db, user.id, store.id)
+    card = await _lock_card(db, user_id, store.id)
     latest = await _locked_token(db, token_hash)
     if latest is None:  # pragma: no cover - tokens are never deleted while claimable
         raise AppError.token_invalid()
-    if latest.used_at is not None and latest.used_by == user.id:
+    if latest.used_at is not None and latest.used_by == user_id:
         return await _replay(db, store, card)
     if (code := token_state(latest, now)) is not None:
         raise _state_error(code)
@@ -181,13 +207,13 @@ async def _claim(db: AsyncSession, user: User, token: str) -> ClaimResult:
         raise err  # rollback (in claim) also removes a card row inserted just now
 
     # 3) Atomic consume: the single conditional UPDATE is the authoritative guard.
-    if not await _consume(db, token_hash, user.id, now):
+    if not await _consume(db, token_hash, user_id, now):
         return await _replay(db, store, card)
 
     # 4) Ledger row; the UNIQUE qr_token_id is the last line of defence.
     delta = qr.count
     db.add(
-        StampLog(user_id=user.id, store_id=store.id, qr_token_id=qr.id, delta=delta, created_at=now)
+        StampLog(user_id=user_id, store_id=store.id, qr_token_id=qr.id, delta=delta, created_at=now)
     )
     try:
         await db.flush()
@@ -200,7 +226,7 @@ async def _claim(db: AsyncSession, user: User, token: str) -> ClaimResult:
     card.last_stamped_at = now
     coupon_issued = False
     if goal > 0 and card.count >= goal:
-        db.add(Coupon(user_id=user.id, store_id=store.id, issued_at=now))
+        db.add(Coupon(user_id=user_id, store_id=store.id, issued_at=now))
         card.count -= goal
         coupon_issued = True
 
