@@ -1,7 +1,10 @@
 import os
 
-# Keep tests independent of any developer .env / MySQL instance.
-os.environ.setdefault("APP_ENV", "test")
+# Keep tests independent of any developer .env / MySQL instance. APP_ENV is set
+# explicitly: the code default is "prod" (fail closed).
+os.environ["APP_ENV"] = "test"
+os.environ["PUBLIC_BASE_URL"] = "http://localhost:5173"
+os.environ["DEV_LOGIN_ENABLED"] = "false"
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
 from collections.abc import AsyncIterator

@@ -14,17 +14,17 @@ from ssal_tamp.auth.kakao_service import (
 )
 from ssal_tamp.auth.next_url import safe_next
 from ssal_tamp.auth.oauth_state import (
-    STATE_COOKIE_NAME,
-    STATE_COOKIE_PATH,
     STATE_TTL_SECONDS,
     OAuthState,
     decode_state_cookie,
     encode_state_cookie,
+    state_cookie_name,
+    state_cookie_path,
 )
 from ssal_tamp.auth.session_service import (
-    SESSION_COOKIE_NAME,
     clear_session_cookie,
     revoke_session_token,
+    session_cookie_name,
     start_login,
 )
 from ssal_tamp.core.config import Settings, get_settings, normalize_origin
@@ -68,8 +68,8 @@ def _login_error_redirect(settings: Settings, err: AppError) -> RedirectResponse
 
 def _delete_state_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(
-        STATE_COOKIE_NAME,
-        path=STATE_COOKIE_PATH,
+        state_cookie_name(settings),
+        path=state_cookie_path(settings),
         secure=settings.secure_cookies,
         httponly=True,
         samesite="lax",
@@ -89,10 +89,10 @@ async def kakao_login(
     state = OAuthState(state=generate_token(), next=safe_next(next))
     response = RedirectResponse(kakao.authorize_url(state.state), status_code=302)
     response.set_cookie(
-        STATE_COOKIE_NAME,
+        state_cookie_name(settings),
         encode_state_cookie(state, settings),
         max_age=STATE_TTL_SECONDS,
-        path=STATE_COOKIE_PATH,
+        path=state_cookie_path(settings),
         secure=settings.secure_cookies,
         httponly=True,
         samesite="lax",
@@ -113,7 +113,7 @@ async def kakao_callback(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     try:
-        saved = decode_state_cookie(request.cookies.get(STATE_COOKIE_NAME), settings)
+        saved = decode_state_cookie(request.cookies.get(state_cookie_name(settings)), settings)
         if (
             saved is None
             or not state
@@ -135,7 +135,7 @@ async def kakao_callback(
                 settings,
                 kakao_id=profile.kakao_id,
                 nickname=profile.nickname,
-                previous_token=request.cookies.get(SESSION_COOKIE_NAME),
+                previous_token=request.cookies.get(session_cookie_name(settings)),
             )
     except AppError as err:
         response = _login_error_redirect(settings, err)
@@ -156,7 +156,7 @@ async def logout(
     db: AsyncSession = Depends(get_session),
 ) -> Response:
     """Revoke the current session and clear the cookie. Idempotent: always 204."""
-    token = request.cookies.get(SESSION_COOKIE_NAME)
+    token = request.cookies.get(session_cookie_name(settings))
     if token:
         await revoke_session_token(db, token)
         await db.commit()
@@ -188,6 +188,6 @@ async def dev_login(
         settings,
         kakao_id=body.kakao_id,
         nickname=body.nickname,
-        previous_token=request.cookies.get(SESSION_COOKIE_NAME),
+        previous_token=request.cookies.get(session_cookie_name(settings)),
     )
     return MeResponse(id=user.id, nickname=user.nickname)
