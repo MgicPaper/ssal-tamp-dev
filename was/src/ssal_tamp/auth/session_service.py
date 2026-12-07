@@ -19,6 +19,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ssal_tamp.auth.withdrawal import scrub_user
 from ssal_tamp.core.config import Settings
 from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.models import Session, User
@@ -141,15 +142,22 @@ async def revoke_session_token(db: AsyncSession, token: str) -> None:
 
 
 async def upsert_user(db: AsyncSession, kakao_id: str, nickname: str | None) -> User:
-    """Find or create the user for `kakao_id`; reactivate a soft-deleted user. A nickname
-    from Kakao overwrites the stored one; None keeps it. Commits."""
+    """Find or create the user for `kakao_id`. A nickname from Kakao overwrites the stored
+    one; None keeps it. Commits.
+
+    Withdrawn users are never reactivated (I2 option B): withdrawal replaces their
+    kakao_id with a tombstone, so a fresh login inserts a NEW user. A legacy row that was
+    soft-deleted before tombstoning existed is scrubbed now and a new user is created."""
     for _ in range(2):
         user = await db.scalar(select(User).where(User.kakao_id == kakao_id))
+        if user is not None and user.deleted_at is not None:
+            await scrub_user(db, user)
+            await db.flush()
+            user = None
         if user is None:
             user = User(kakao_id=kakao_id, nickname=nickname)
             db.add(user)
         else:
-            user.deleted_at = None
             if nickname is not None:
                 user.nickname = nickname
         try:

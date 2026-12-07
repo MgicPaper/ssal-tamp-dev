@@ -1,5 +1,6 @@
 """Application settings, loaded from environment variables and `.env`."""
 
+import ipaddress
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
@@ -40,6 +41,28 @@ def is_loopback_url(url: str) -> bool:
     return parts.scheme.lower() in _DEFAULT_PORTS and (parts.hostname or "") in LOOPBACK_HOSTS
 
 
+_PRIVATE_V4 = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+_IPV6_ULA = ipaddress.ip_network("fc00::/7")
+
+
+def is_private_network_url(url: str) -> bool:
+    """True if `url` is an http(s) URL whose host is an IP literal in a private IPv4 range
+    (10/8, 172.16/12, 192.168/16) or IPv6 ULA (fc00::/7). Hostnames never qualify (they
+    can resolve anywhere), nor do public, link-local or loopback addresses."""
+    try:
+        parts = urlsplit(url)
+        ip = ipaddress.ip_address(parts.hostname or "")
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in _DEFAULT_PORTS:
+        return False
+    if isinstance(ip, ipaddress.IPv4Address):
+        return any(ip in net for net in _PRIVATE_V4)
+    return ip.ipv4_mapped is None and ip in _IPV6_ULA
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -56,6 +79,15 @@ class Settings(BaseSettings):
 
     kakao_rest_api_key: SecretStr = SecretStr("")
     kakao_client_secret: SecretStr = SecretStr("")
+    # Admin key: used to call the unlink API on withdrawal and to authenticate Kakao's
+    # unlink-callback webhook. Server-side only; never logged.
+    kakao_admin_key: SecretStr = SecretStr("")
+    # Kakao authenticates the unlink webhook with the app's *primary* admin key
+    # (대표 어드민 키) while the unlink API takes the service app admin key; for a normal
+    # single app these are the same key. Set this only if they differ.
+    kakao_webhook_admin_key: SecretStr = SecretStr("")
+    # Optional: if set, the webhook's app_id must match it.
+    kakao_app_id: str = ""
     kakao_redirect_uri: str = "http://localhost:8000/api/auth/kakao/callback"
 
     session_secret: SecretStr = SecretStr("")
@@ -76,8 +108,10 @@ class Settings(BaseSettings):
     allowed_origins: str = ""
 
     # POST /api/auth/dev/login (log in as any kakao_id without Kakao). Only registered when
-    # APP_ENV=dev AND this is true AND PUBLIC_BASE_URL is a loopback origin.
+    # APP_ENV=dev AND this is true AND PUBLIC_BASE_URL is a loopback origin (or, with
+    # DEV_LOGIN_ALLOW_PRIVATE_NETWORK=true, a private-network IP for phone testing on a LAN).
     dev_login_enabled: bool = False
+    dev_login_allow_private_network: bool = False
 
     kakao_http_timeout_seconds: float = 5.0
 
@@ -95,8 +129,25 @@ class Settings(BaseSettings):
         return (
             self.app_env == "dev"
             and self.dev_login_enabled
-            and is_loopback_url(self.public_base_url)
+            and (
+                is_loopback_url(self.public_base_url)
+                or (
+                    self.dev_login_allow_private_network
+                    and is_private_network_url(self.public_base_url)
+                )
+            )
         )
+
+    @property
+    def webhook_admin_key(self) -> str:
+        return (
+            self.kakao_webhook_admin_key.get_secret_value()
+            or self.kakao_admin_key.get_secret_value()
+        )
+
+    @property
+    def dev_login_on_lan(self) -> bool:
+        return self.dev_login_active and not is_loopback_url(self.public_base_url)
 
     @property
     def docs_enabled(self) -> bool:

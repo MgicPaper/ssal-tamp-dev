@@ -41,6 +41,7 @@ class FakeKakao:
     token_status: int = 200
     me_status: int = 200
     raise_network: bool = False
+    unlink_status: int = 200
     requests: list[httpx.Request] = field(default_factory=list)
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -61,6 +62,8 @@ class FakeKakao:
             if self.nickname is not None:
                 body["properties"] = {"nickname": self.nickname}
             return httpx.Response(200, json=body)
+        if request.url.host == "kapi.kakao.com" and request.url.path == "/v1/user/unlink":
+            return httpx.Response(self.unlink_status, json={"id": 4242})
         return httpx.Response(404)
 
 

@@ -6,7 +6,9 @@ header whose origin is trusted. A request under `/api/store/` that carries an
 `X-Store-Key` header is exempt: it is machine-to-machine and key-authenticated, and a
 browser cannot attach that custom header cross-site without a CORS preflight (none is
 configured). `/api/store/` requests WITHOUT the header (e.g. a future cookie-authenticated
-store admin route) are checked like everything else.
+store admin route) are checked like everything else. Kakao's unlink webhook
+(`/api/auth/kakao/unlink-webhook`, exact path) is exempt: it is server to server and
+authenticated by the Kakao admin key.
 """
 
 from collections.abc import Iterable
@@ -20,10 +22,14 @@ from ssal_tamp.core.errors import AppError, error_response
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 STORE_PREFIX = "/api/store/"
 STORE_KEY_HEADER = "x-store-key"
+# Server-to-server endpoints authenticated by their own secret, exempt by exact path.
+EXEMPT_PATHS = frozenset({"/api/auth/kakao/unlink-webhook"})
 
 
 def _is_protected(method: str, path: str, headers: Headers) -> bool:
     if method not in UNSAFE_METHODS or not path.startswith("/api/"):
+        return False
+    if path in EXEMPT_PATHS:
         return False
     is_store_path = path.startswith(STORE_PREFIX) or path == STORE_PREFIX.rstrip("/")
     return not (is_store_path and STORE_KEY_HEADER in headers)

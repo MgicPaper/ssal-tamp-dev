@@ -5,7 +5,7 @@ import logging
 import uvicorn
 from fastapi import FastAPI
 
-from ssal_tamp.auth.router import dev_router
+from ssal_tamp.auth.router import account_router, dev_router
 from ssal_tamp.auth.router import router as auth_router
 from ssal_tamp.core.config import get_settings
 from ssal_tamp.core.csrf import CsrfOriginMiddleware
@@ -35,7 +35,14 @@ def create_app() -> FastAPI:
     app.add_middleware(CsrfOriginMiddleware, trusted_origins=settings.csrf_trusted_origins)
     app.add_middleware(SecurityHeadersMiddleware)
 
-    for router in (auth_router, store_router, stamps_router, me_router, public_router):
+    for router in (
+        auth_router,
+        account_router,
+        store_router,
+        stamps_router,
+        me_router,
+        public_router,
+    ):
         app.include_router(router)
     if settings.dev_login_active:
         # Not registered at all otherwise, so the path 404s in test/prod.
@@ -43,11 +50,18 @@ def create_app() -> FastAPI:
             "DEV LOGIN IS ENABLED: POST /api/auth/dev/login lets anyone log in as any "
             "user. Never run this configuration on a shared or public host."
         )
+        if settings.dev_login_on_lan:
+            logger.warning(
+                "DEV LOGIN IS EXPOSED ON THE LAN (%s): anyone on this network can log in "
+                "as any user.",
+                settings.public_base_url,
+            )
         app.include_router(dev_router)
     elif settings.dev_login_enabled:
         logger.warning(
             "DEV_LOGIN_ENABLED is set but ignored (requires APP_ENV=dev and a loopback "
-            "PUBLIC_BASE_URL)."
+            "PUBLIC_BASE_URL, or a private-network IP with "
+            "DEV_LOGIN_ALLOW_PRIVATE_NETWORK=true)."
         )
 
     @app.get("/api/health", response_model=HealthResponse, tags=["health"])
