@@ -13,8 +13,13 @@ Concurrency design (see also the commit message / task report):
   the card is created if missing (insert-or-ignore), then read with SELECT ... FOR UPDATE.
   Locking reads see the latest committed row regardless of the REPEATABLE READ snapshot,
   so two claims by the same user at the same store serialize and the second sees the
-  first's `last_stamped_at`. Lock order is always card -> token, so claims cannot
-  deadlock on each other's rows.
+  first's `last_stamped_at`.
+* Withdrawal: every claim first takes a shared lock on its user row and re-checks
+  `deleted_at` (see `_lock_active_user`), so a claim in flight cannot write a card or
+  coupon for a user that withdrawal (X lock on the same row) has scrubbed.
+* Lock order is always user -> card -> token (each retry repeats it from scratch), so
+  claims cannot deadlock on each other's rows, and withdrawal (user -> cards/coupons)
+  queues behind / ahead of a claim on the user row before touching anything else.
 * Idempotency: a re-claim by the user who already consumed the token returns the current
   card state (coupon_issued=False) instead of TOKEN_USED / COOLDOWN.
 """
@@ -58,6 +63,28 @@ class ClaimResult:
 
 def _state_error(code: str) -> AppError:
     return _ERRORS[code]()
+
+
+async def _lock_active_user(db: AsyncSession, user_id: str) -> None:
+    """Take a lock on the user row (first lock of every claim) and raise UNAUTHORIZED if
+    the user was withdrawn (or vanished) since authentication.
+
+    MySQL: `SELECT ... LOCK IN SHARE MODE` (S lock). Concurrent claims by the same user
+    share it; withdrawal's `SELECT ... FOR UPDATE` (X) waits for them, and they wait for
+    it. A claim never upgrades it to X (claims never update `users`; the stamp_cards /
+    coupons FK checks take S locks on the same row), so no S->X upgrade deadlock.
+    It is a locking read, so `deleted_at` is the latest committed value even under
+    REPEATABLE READ. SQLite (tests/dev) ignores FOR SHARE, so take its database write
+    lock with a no-op UPDATE instead; withdrawal then serializes the same way.
+    """
+    if db.get_bind().dialect.name == "sqlite":
+        await db.execute(update(User).where(User.id == user_id).values(id=User.id))
+        stmt = select(User.id, User.deleted_at).where(User.id == user_id)
+    else:
+        stmt = select(User.id, User.deleted_at).where(User.id == user_id).with_for_update(read=True)
+    row = (await db.execute(stmt)).first()
+    if row is None or row.deleted_at is not None:
+        raise AppError.unauthorized()
 
 
 async def _lock_card(db: AsyncSession, user_id: str, store_id: int) -> StampCard:
@@ -202,13 +229,19 @@ async def _claim(db: AsyncSession, user_id: str, token: str) -> ClaimResult:
     if found is None:
         raise AppError.token_invalid()
     qr, store = found
+
+    # 2) Lock the user row and re-check it is not withdrawn. Withdrawal holds an X lock on
+    #    this row while deleting cards/coupons, so after this point it cannot interleave
+    #    with our card/coupon writes; if it committed before, we stop here with nothing
+    #    written and the token untouched.
+    await _lock_active_user(db, user_id)
     if qr.used_at is not None and qr.used_by == user_id:
         card = await db.get(StampCard, (user_id, store.id))
         return await _replay(db, store, card)
     if (code := token_state(qr, now)) is not None:
         raise _state_error(code)
 
-    # 2) Lock the (user, store) card, re-read the token with a locking read (a concurrent
+    # 3) Lock the (user, store) card, re-read the token with a locking read (a concurrent
     #    claim may have committed meanwhile), then check cooldown BEFORE consuming.
     card = await _lock_card(db, user_id, store.id)
     latest = await _locked_token(db, token_hash)
@@ -224,11 +257,11 @@ async def _claim(db: AsyncSession, user_id: str, token: str) -> ClaimResult:
         err.headers = {"Retry-After": str(max(1, math.ceil(remaining)))}
         raise err  # rollback (in claim) also removes a card row inserted just now
 
-    # 3) Atomic consume: the single conditional UPDATE is the authoritative guard.
+    # 4) Atomic consume: the single conditional UPDATE is the authoritative guard.
     if not await _consume(db, token_hash, user_id, now):
         return await _replay(db, store, card)
 
-    # 4) Ledger row; the UNIQUE qr_token_id is the last line of defence.
+    # 5) Ledger row; the UNIQUE qr_token_id is the last line of defence.
     delta = qr.count
     db.add(
         StampLog(user_id=user_id, store_id=store.id, qr_token_id=qr.id, delta=delta, created_at=now)
@@ -238,7 +271,7 @@ async def _claim(db: AsyncSession, user_id: str, token: str) -> ClaimResult:
     except IntegrityError:
         raise AppError.token_used() from None
 
-    # 5) Card +delta; goal reached -> one coupon and reset by `goal`.
+    # 6) Card +delta; goal reached -> one coupon and reset by `goal`.
     goal = store.stamp_goal
     card.count += delta
     card.last_stamped_at = now
