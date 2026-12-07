@@ -20,3 +20,5 @@ class Coupon(Base):
     status: Mapped[str] = mapped_column(String(16), default=COUPON_ACTIVE)
     issued_at: Mapped[datetime] = mapped_column(default=utcnow)
     used_at: Mapped[datetime | None]
+    # NULL = never expires. Reported as "expired" on read once passed (no batch job).
+    expires_at: Mapped[datetime | None]

@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:5173"
 
     qr_token_ttl_seconds: int = 300
+    # Max QR tokens one store may issue per rolling hour (caps damage from a leaked key).
+    qr_issue_limit_per_hour: int = 120
     session_ttl_days: int = 60
 
     @model_validator(mode="after")
