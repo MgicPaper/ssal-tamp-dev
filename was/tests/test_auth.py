@@ -7,8 +7,21 @@ from fastapi import Response
 from sqlalchemy import select
 
 from ssal_tamp.auth.next_url import safe_next
-from ssal_tamp.auth.oauth_state import STATE_COOKIE_NAME
-from ssal_tamp.auth.session_service import SESSION_COOKIE_NAME, clear_session_cookie
+from ssal_tamp.auth.oauth_state import (
+    SECURE_STATE_COOKIE_NAME as SECURE_STATE,
+)
+from ssal_tamp.auth.oauth_state import (
+    STATE_COOKIE_NAME,
+    state_cookie_name,
+)
+from ssal_tamp.auth.session_service import (
+    SECURE_SESSION_COOKIE_NAME as SECURE_SESSION,
+)
+from ssal_tamp.auth.session_service import (
+    SESSION_COOKIE_NAME,
+    clear_session_cookie,
+    session_cookie_name,
+)
 from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.models import Session, User
 from ssal_tamp.models.base import utcnow
@@ -173,14 +186,21 @@ async def test_prod_cookie_flags_are_secure(sessionmaker, kakao) -> None:
     app = build_app(sessionmaker, prod, kakao)
     async with client_for(app) as c:
         res = await c.get("/api/auth/kakao/login", params={"next": "/c/x"})
-        morsel, _ = set_cookies(res)[STATE_COOKIE_NAME]
-        assert morsel["secure"]
+        cookies = set_cookies(res)
+        assert STATE_COOKIE_NAME not in cookies
+        morsel, raw = cookies[SECURE_STATE]
+        # __Host- requires Secure, Path=/ and no Domain.
+        assert morsel["secure"] and morsel["path"] == "/" and "domain" not in raw.lower()
         state = parse_qs(urlsplit(res.headers["location"]).query)["state"][0]
-        c.cookies.set(STATE_COOKIE_NAME, res.cookies[STATE_COOKIE_NAME])
+        c.cookies.set(SECURE_STATE, res.cookies[SECURE_STATE])
         res = await c.get("/api/auth/kakao/callback", params={"code": "a", "state": state})
     assert res.headers["location"] == "https://stamp.example/c/x"
-    morsel, _ = set_cookies(res)[SESSION_COOKIE_NAME]
-    assert morsel["secure"] and morsel["httponly"]
+    cookies = set_cookies(res)
+    assert SESSION_COOKIE_NAME not in cookies
+    morsel, raw = cookies[SECURE_SESSION]
+    assert morsel["secure"] and morsel["httponly"] and morsel["path"] == "/"
+    assert "domain" not in raw.lower()
+    assert cookies[SECURE_STATE][0]["path"] == "/"
 
 
 # --------------------------------------------------------------------------- callback: state
@@ -563,16 +583,22 @@ async def test_secure_flag_follows_https_or_prod(sessionmaker, kakao, app_env, b
     s = make_settings(app_env=app_env, public_base_url=base)
     assert s.secure_cookies is secure
     app = build_app(sessionmaker, s, kakao)
+    state_name = SECURE_STATE if secure else STATE_COOKIE_NAME
+    session_name = SECURE_SESSION if secure else SESSION_COOKIE_NAME
+    assert state_cookie_name(s) == state_name and session_cookie_name(s) == session_name
     async with client_for(app) as c:
         res = await c.get("/api/auth/kakao/login")
-        assert bool(set_cookies(res)[STATE_COOKIE_NAME][0]["secure"]) is secure
+        morsel = set_cookies(res)[state_name][0]
+        assert bool(morsel["secure"]) is secure
+        assert morsel["path"] == ("/" if secure else "/api/auth/kakao")
         state = parse_qs(urlsplit(res.headers["location"]).query)["state"][0]
-        c.cookies.set(STATE_COOKIE_NAME, res.cookies[STATE_COOKIE_NAME])
+        c.cookies.set(state_name, res.cookies[state_name])
         res = await c.get("/api/auth/kakao/callback", params={"code": "a", "state": state})
         cookies = set_cookies(res)
-        assert bool(cookies[SESSION_COOKIE_NAME][0]["secure"]) is secure
-        assert bool(cookies[STATE_COOKIE_NAME][0]["secure"]) is secure
-    # Logout's clearing cookie carries the same flag.
+        assert bool(cookies[session_name][0]["secure"]) is secure
+        assert bool(cookies[state_name][0]["secure"]) is secure
+    # Logout's clearing cookie carries the same name and flag.
     cleared = Response()
     clear_session_cookie(cleared, s)
+    assert cleared.headers["set-cookie"].startswith(f"{session_name}=")
     assert ("secure" in cleared.headers["set-cookie"].lower()) is secure

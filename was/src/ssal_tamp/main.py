@@ -1,5 +1,7 @@
 """FastAPI application entry point."""
 
+import logging
+
 import uvicorn
 from fastapi import FastAPI
 
@@ -14,10 +16,12 @@ from ssal_tamp.public.router import router as public_router
 from ssal_tamp.schemas import ErrorResponse, HealthResponse
 from ssal_tamp.store.router import router as store_router
 
+logger = logging.getLogger(__name__)
+
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    docs_enabled = settings.app_env != "prod"
+    docs_enabled = settings.docs_enabled
     app = FastAPI(
         title="ssal-tamp",
         version="0.1.0",
@@ -35,7 +39,16 @@ def create_app() -> FastAPI:
         app.include_router(router)
     if settings.dev_login_active:
         # Not registered at all otherwise, so the path 404s in test/prod.
+        logger.warning(
+            "DEV LOGIN IS ENABLED: POST /api/auth/dev/login lets anyone log in as any "
+            "user. Never run this configuration on a shared or public host."
+        )
         app.include_router(dev_router)
+    elif settings.dev_login_enabled:
+        logger.warning(
+            "DEV_LOGIN_ENABLED is set but ignored (requires APP_ENV=dev and a loopback "
+            "PUBLIC_BASE_URL)."
+        )
 
     @app.get("/api/health", response_model=HealthResponse, tags=["health"])
     async def health() -> HealthResponse:

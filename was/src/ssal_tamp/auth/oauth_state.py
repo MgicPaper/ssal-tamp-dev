@@ -21,10 +21,23 @@ from ssal_tamp.models.base import utcnow
 
 logger = logging.getLogger(__name__)
 
+# Plain-http dev: unprefixed, scoped to the Kakao routes. With Secure cookies (https or
+# prod): `__Host-` prefix, which the browser only accepts with Secure, Path=/ and no
+# Domain, so an injected (MITM / sibling-subdomain) state cookie is impossible.
 STATE_COOKIE_NAME = "sst_oauth_state"
 STATE_COOKIE_PATH = "/api/auth/kakao"
+SECURE_STATE_COOKIE_NAME = "__Host-sst_oauth_state"
+SECURE_STATE_COOKIE_PATH = "/"
 STATE_TTL_SECONDS = 600
 _KEY_CONTEXT = b"ssal-tamp/oauth-state/v1"
+
+
+def state_cookie_name(settings: Settings) -> str:
+    return SECURE_STATE_COOKIE_NAME if settings.secure_cookies else STATE_COOKIE_NAME
+
+
+def state_cookie_path(settings: Settings) -> str:
+    return SECURE_STATE_COOKIE_PATH if settings.secure_cookies else STATE_COOKIE_PATH
 
 
 @dataclass(frozen=True)

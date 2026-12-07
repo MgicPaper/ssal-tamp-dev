@@ -8,6 +8,7 @@ from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -30,6 +31,15 @@ def normalize_origin(url: str) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
+def is_loopback_url(url: str) -> bool:
+    """True if `url` is an http(s) URL whose host is localhost / 127.0.0.1 / [::1]."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in _DEFAULT_PORTS and (parts.hostname or "") in LOOPBACK_HOSTS
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -37,7 +47,9 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_env: Literal["dev", "test", "prod"] = "dev"
+    # Fail closed: a deploy that forgets APP_ENV gets the prod checks, no docs, no dev
+    # origins and no dev login. Local development must set APP_ENV=dev explicitly.
+    app_env: Literal["dev", "test", "prod"] = "prod"
 
     # mysql+aiomysql://user:pass@host:3306/db?charset=utf8mb4
     database_url: str = "mysql+aiomysql://ssal:ssal@127.0.0.1:3306/ssal_tamp?charset=utf8mb4"
@@ -49,11 +61,14 @@ class Settings(BaseSettings):
     session_secret: SecretStr = SecretStr("")
     public_base_url: str = "http://localhost:5173"
 
-    qr_token_ttl_seconds: int = 300
+    qr_token_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    # Sliding session lifetime; refreshed once less than half remains...
     session_ttl_days: int = Field(default=60, ge=1)
+    # ...but never beyond created_at + this, however often it is used.
+    session_absolute_days: int = Field(default=180, ge=1)
 
     # Max QR tokens one store may issue per rolling hour (caps damage from a leaked key).
-    qr_issue_limit_per_hour: int = 120
+    qr_issue_limit_per_hour: int = Field(default=120, ge=1, le=10000)
 
     # Extra origins accepted by the CSRF Origin check, comma-separated
     # (e.g. "http://127.0.0.1:5173"). PUBLIC_BASE_URL's origin is always accepted, and in
@@ -61,7 +76,7 @@ class Settings(BaseSettings):
     allowed_origins: str = ""
 
     # POST /api/auth/dev/login (log in as any kakao_id without Kakao). Only registered when
-    # APP_ENV=dev AND this is true.
+    # APP_ENV=dev AND this is true AND PUBLIC_BASE_URL is a loopback origin.
     dev_login_enabled: bool = False
 
     kakao_http_timeout_seconds: float = 5.0
@@ -77,7 +92,15 @@ class Settings(BaseSettings):
 
     @property
     def dev_login_active(self) -> bool:
-        return self.app_env == "dev" and self.dev_login_enabled
+        return (
+            self.app_env == "dev"
+            and self.dev_login_enabled
+            and is_loopback_url(self.public_base_url)
+        )
+
+    @property
+    def docs_enabled(self) -> bool:
+        return self.app_env == "dev"
 
     @property
     def csrf_trusted_origins(self) -> frozenset[str]:
@@ -97,7 +120,12 @@ class Settings(BaseSettings):
                 if not getattr(self, name).get_secret_value()
             ]
             if missing:
-                raise ValueError(f"missing required secrets in prod: {', '.join(missing)}")
+                hint = (
+                    ""
+                    if "app_env" in self.model_fields_set
+                    else " (APP_ENV is not set, so it defaulted to prod; set APP_ENV=dev locally)"
+                )
+                raise ValueError(f"missing required secrets in prod: {', '.join(missing)}{hint}")
             if len(self.session_secret.get_secret_value()) < 32:
                 raise ValueError("SESSION_SECRET must be at least 32 characters in prod")
             if not self.public_base_url.startswith("https://"):

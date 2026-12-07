@@ -2,8 +2,11 @@
 
 SameSite=Lax already stops most cross-site POSTs; this middleware additionally requires
 every state-changing /api request to carry an `Origin` (or, failing that, `Referer`)
-header whose origin is trusted. `/api/store/` is exempt: it is machine-to-machine,
-authenticated by `X-Store-Key` rather than cookies, so it is not CSRF-able.
+header whose origin is trusted. A request under `/api/store/` that carries an
+`X-Store-Key` header is exempt: it is machine-to-machine and key-authenticated, and a
+browser cannot attach that custom header cross-site without a CORS preflight (none is
+configured). `/api/store/` requests WITHOUT the header (e.g. a future cookie-authenticated
+store admin route) are checked like everything else.
 """
 
 from collections.abc import Iterable
@@ -15,13 +18,15 @@ from ssal_tamp.core.config import normalize_origin
 from ssal_tamp.core.errors import AppError, error_response
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-EXEMPT_PREFIXES = ("/api/store/",)
+STORE_PREFIX = "/api/store/"
+STORE_KEY_HEADER = "x-store-key"
 
 
-def _is_protected(method: str, path: str) -> bool:
+def _is_protected(method: str, path: str, headers: Headers) -> bool:
     if method not in UNSAFE_METHODS or not path.startswith("/api/"):
         return False
-    return not any(path.startswith(p) or path == p.rstrip("/") for p in EXEMPT_PREFIXES)
+    is_store_path = path.startswith(STORE_PREFIX) or path == STORE_PREFIX.rstrip("/")
+    return not (is_store_path and STORE_KEY_HEADER in headers)
 
 
 def request_origin(headers: Headers) -> str | None:
@@ -44,8 +49,12 @@ class CsrfOriginMiddleware:
         self.trusted_origins = frozenset(trusted_origins)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and _is_protected(scope["method"], scope["path"]):
-            origin = request_origin(Headers(scope=scope))
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            if not _is_protected(scope["method"], scope["path"], headers):
+                await self.app(scope, receive, send)
+                return
+            origin = request_origin(headers)
             if origin is None or origin not in self.trusted_origins:
                 err = AppError.csrf_rejected()
                 response = error_response(err.code, err.http_status, err.message)

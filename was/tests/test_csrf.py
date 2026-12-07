@@ -98,10 +98,25 @@ async def test_bad_origin_not_rescued_by_referer(c) -> None:
     assert _rejected(res)
 
 
-async def test_store_api_exempt(c) -> None:
-    res = await c.post("/api/store/qr-tokens", headers={"Origin": "https://evil.example"})
+async def test_store_api_with_store_key_exempt(c) -> None:
+    key = {"X-Store-Key": "sk_anything"}
+    res = await c.post("/api/store/qr-tokens", headers={**key, "Origin": "https://evil.example"})
     assert res.status_code == 200
-    assert (await c.post("/api/store/qr-tokens")).status_code == 200
+    assert (await c.post("/api/store/qr-tokens", headers=key)).status_code == 200
+
+
+async def test_store_api_without_store_key_is_checked(c) -> None:
+    # A future cookie-authenticated store route must not be silently exempt.
+    assert _rejected(await c.post("/api/store/qr-tokens"))
+    res = await c.post("/api/store/qr-tokens", headers={"Origin": "https://evil.example"})
+    assert _rejected(res)
+    res = await c.post("/api/store/qr-tokens", headers={"Origin": TRUSTED})
+    assert res.status_code == 200
+
+
+async def test_store_key_header_does_not_exempt_other_paths(c) -> None:
+    res = await c.post("/api/thing", headers={"X-Store-Key": "sk_anything"})
+    assert _rejected(res)
 
 
 async def test_store_prefix_match_is_exact(c) -> None:
@@ -124,9 +139,13 @@ async def test_real_app_rejects_cross_site_logout(sessionmaker) -> None:
         assert res.headers["x-content-type-options"] == "nosniff"
         res = await client.post("/api/auth/logout", headers={"Origin": "http://localhost:5173"})
         assert res.status_code == 204
-        # /api/store/ is exempt: no CSRF 403 even without Origin.
-        res = await client.post("/api/store/qr-tokens", json={})
-        assert res.status_code != 403
+        # /api/store/ with X-Store-Key is exempt: no CSRF 403 even without Origin
+        # (the bogus key then fails store auth instead).
+        res = await client.post("/api/store/qr-tokens", json={}, headers={"X-Store-Key": "x"})
+        assert res.status_code == 401
+        assert res.json()["error"]["code"] == "STORE_KEY_INVALID"
+        # Without the header it is CSRF-checked like any other route.
+        assert _rejected(await client.post("/api/store/qr-tokens", json={}))
 
 
 def test_trusted_origins_from_settings() -> None:
