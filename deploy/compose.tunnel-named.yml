@@ -1,0 +1,12 @@
+# Named Cloudflare Tunnel (stable hostname on your own Cloudflare domain). Layer it AFTER
+# compose.tunnel.yml. Needs in deploy/.env:
+#   TUNNEL_TOKEN=<token from Zero Trust > Networks > Tunnels > your tunnel>
+#   DEV_TUNNEL_URL=https://<the public hostname you routed to http://nginx:8080>
+# The public hostname -> service mapping (http://nginx:8080) is configured in the
+# Cloudflare dashboard, not here. See README "외부 https로 테스트하기 (Cloudflare Tunnel)".
+
+services:
+  cloudflared:
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in deploy/.env for a named tunnel}
