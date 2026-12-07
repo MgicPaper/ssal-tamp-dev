@@ -21,6 +21,7 @@ class ErrorCode(StrEnum):
     COOLDOWN = "COOLDOWN"
     RATE_LIMITED = "RATE_LIMITED"
     VALIDATION_ERROR = "VALIDATION_ERROR"
+    CSRF_REJECTED = "CSRF_REJECTED"
     # Not in the contract table; used for framework-level errors.
     NOT_FOUND = "NOT_FOUND"
     METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
@@ -66,6 +67,10 @@ class AppError(Exception):
     @classmethod
     def cooldown(cls, message: str = "Please wait before stamping again") -> AppError:
         return cls(ErrorCode.COOLDOWN, 429, message)
+
+    @classmethod
+    def csrf_rejected(cls, message: str = "Cross-site request rejected") -> AppError:
+        return cls(ErrorCode.CSRF_REJECTED, 403, message)
 
     @classmethod
     def rate_limited(cls, message: str = "Too many requests") -> AppError:
