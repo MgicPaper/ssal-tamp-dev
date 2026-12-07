@@ -1,17 +1,53 @@
 [project]
 name = "ssal-tamp"
 version = "0.1.0"
-description = "Add your description here"
+description = "ssal-tamp: one-time QR stamp service (FastAPI backend)"
 readme = "README.md"
 authors = [
     { name = "MagicPaper", email = "sanjoon0304@gamil.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "aiomysql[rsa]>=0.3.2",
+    "alembic>=1.20.1",
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
+    "pydantic-settings>=2.16.4",
+    "sqlalchemy[asyncio]>=2",
+    "uvicorn[standard]>=0.56.0",
+]
 
 [project.scripts]
-ssal-tamp = "ssal_tamp:main"
+ssal-tamp = "ssal_tamp.main:run"
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "aiosqlite>=0.22.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "RUF"]
+ignore = ["B008"]  # FastAPI Depends() in defaults
+
+[tool.ruff.lint.isort]
+known-first-party = ["ssal_tamp"]
+known-third-party = ["alembic"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

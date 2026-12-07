@@ -1,0 +1,33 @@
+# Local development database.
+#   cp deploy/.env.example deploy/.env   # then set real passwords
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d
+# was/.env DATABASE_URL must use the same MYSQL_USER / MYSQL_PASSWORD / MYSQL_DATABASE.
+name: ssal-tamp
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in deploy/.env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ssal_tamp}
+      MYSQL_USER: ${MYSQL_USER:-ssal}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in deploy/.env}
+      TZ: UTC
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+    ports:
+      # Bound to localhost only; do not expose the dev DB on the LAN.
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mysql-data:
