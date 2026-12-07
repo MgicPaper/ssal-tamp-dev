@@ -119,6 +119,36 @@ Phone                         SPA(/c/:token)                FastAPI             
 | GET  | `/api/me/coupons` | 세션 | 보유 쿠폰 |
 | GET  | `/api/public/promotions` | - | 행사중 매장(광고) |
 
+### 3-1. API 계약 (프론트/백엔드 공통 기준)
+
+공통: JSON, 시각은 ISO 8601(UTC), 외부 노출 매장 ID는 `public_id`.
+`StoreRef = {"public_id": str, "name": str}`
+
+| 엔드포인트 | 성공 응답 |
+|---|---|
+| `POST /api/store/qr-tokens` body `{"type":"accumulate","count":1}` | `201 {"id": str, "url": str, "expires_at": str}` |
+| `GET /api/store/qr-tokens/{id}` | `200 {"id": str, "status": "issued"\|"claimed"\|"expired", "claimed_at": str\|null}` |
+| `GET /api/auth/me` | `200 {"id": str, "nickname": str\|null}` / 비로그인 `401` |
+| `POST /api/auth/logout` | `204` |
+| `GET /api/public/qr/{token}` | `200 {"store": StoreRef\|null, "valid": bool, "reason": null\|"TOKEN_INVALID"\|"TOKEN_EXPIRED"\|"TOKEN_USED"}` |
+| `POST /api/stamps/claim` body `{"token": str}` | `200 {"store": StoreRef, "count": int, "goal": int, "coupon_issued": bool}` |
+| `GET /api/me/stamp-cards` | `200 [{"store": StoreRef, "count": int, "goal": int, "reward_text": str}]` |
+| `GET /api/me/coupons` | `200 [{"id": str, "store": StoreRef, "status": "active"\|"used"\|"expired", "issued_at": str}]` |
+| `GET /api/public/promotions` | `200 [{"store": StoreRef, "promo_text": str}]` |
+
+에러 응답 형식: `{"error": {"code": str, "message": str}}`
+
+| code | HTTP | 의미 |
+|---|---|---|
+| `UNAUTHORIZED` | 401 | 로그인 필요 |
+| `STORE_KEY_INVALID` | 401 | 업체 키 없음/무효/폐기 |
+| `TOKEN_INVALID` | 404 | 존재하지 않는 토큰 |
+| `TOKEN_EXPIRED` | 410 | 만료된 토큰 |
+| `TOKEN_USED` | 409 | 이미 사용된 토큰 |
+| `COOLDOWN` | 429 | 같은 매장 재적립 쿨타임 |
+| `RATE_LIMITED` | 429 | 요청 과다 |
+| `VALIDATION_ERROR` | 422 | 입력 형식 오류 |
+
 ---
 
 ## 4. 데이터 모델
