@@ -10,6 +10,9 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "RATE_LIMITED",
   "VALIDATION_ERROR",
   "CSRF_REJECTED",
+  "OAUTH_STATE_INVALID",
+  "KAKAO_LOGIN_FAILED",
+  "KAKAO_NOT_CONFIGURED",
 ]);
 
 /** `Retry-After` is either delta-seconds or an HTTP-date. */

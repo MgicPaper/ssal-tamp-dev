@@ -10,6 +10,9 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   RATE_LIMITED: "요청이 너무 많아요. 잠시 후 다시 시도해주세요.",
   VALIDATION_ERROR: "요청 형식이 올바르지 않아요. QR을 다시 스캔해주세요.",
   CSRF_REJECTED: "보안 확인에 실패했어요. 페이지를 새로고침한 뒤 다시 시도해주세요.",
+  OAUTH_STATE_INVALID: "로그인이 취소되었거나 만료되었어요. 다시 시도해주세요.",
+  KAKAO_LOGIN_FAILED: "카카오 로그인에 실패했어요. 잠시 후 다시 시도해주세요.",
+  KAKAO_NOT_CONFIGURED: "지금은 카카오 로그인을 사용할 수 없어요. 잠시 후 다시 시도해주세요.",
   NETWORK: "인터넷 연결을 확인한 뒤 다시 시도해주세요.",
   UNKNOWN: "일시적인 오류가 발생했어요. 잠시 후 다시 시도해주세요.",
 };
