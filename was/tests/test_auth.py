@@ -3,11 +3,12 @@ from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fastapi import Response
 from sqlalchemy import select
 
 from ssal_tamp.auth.next_url import safe_next
 from ssal_tamp.auth.oauth_state import STATE_COOKIE_NAME
-from ssal_tamp.auth.session_service import SESSION_COOKIE_NAME
+from ssal_tamp.auth.session_service import SESSION_COOKIE_NAME, clear_session_cookie
 from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.models import Session, User
 from ssal_tamp.models.base import utcnow
@@ -25,6 +26,15 @@ def set_cookies(res) -> dict[str, SimpleCookie]:
         for name, morsel in c.items():
             out[name] = (morsel, raw)
     return out
+
+
+def assert_login_error(res, code: str) -> None:
+    """Login errors 302 back to the SPA with only the code in the URL, and burn the state."""
+    assert res.status_code == 302
+    assert res.headers["location"] == f"http://localhost:5173/?login_error={code}"
+    cookies = set_cookies(res)
+    assert SESSION_COOKIE_NAME not in cookies
+    assert cookies[STATE_COOKIE_NAME][0]["max-age"] == "0"
 
 
 @pytest.fixture
@@ -155,8 +165,7 @@ async def test_login_not_configured(sessionmaker, kakao) -> None:
     app = build_app(sessionmaker, make_settings(kakao_rest_api_key=""), kakao)
     async with client_for(app) as c:
         res = await c.get("/api/auth/kakao/login")
-    assert res.status_code == 503
-    assert res.json()["error"]["code"] == "KAKAO_NOT_CONFIGURED"
+    assert_login_error(res, "KAKAO_NOT_CONFIGURED")
 
 
 async def test_prod_cookie_flags_are_secure(sessionmaker, kakao) -> None:
@@ -181,27 +190,21 @@ async def test_callback_state_missing_cookie(ac, kakao) -> None:
     state, _ = await start_login(ac)
     ac.cookies.clear()
     res = await ac.get("/api/auth/kakao/callback", params={"code": "c", "state": state})
-    assert res.status_code == 400
-    assert res.json()["error"]["code"] == "OAUTH_STATE_INVALID"
-    assert SESSION_COOKIE_NAME not in set_cookies(res)
+    assert_login_error(res, "OAUTH_STATE_INVALID")
     assert kakao.requests == []
 
 
 async def test_callback_state_missing_param(ac, kakao) -> None:
     await start_login(ac)
     res = await ac.get("/api/auth/kakao/callback", params={"code": "c"})
-    assert res.status_code == 400
+    assert_login_error(res, "OAUTH_STATE_INVALID")
     assert kakao.requests == []
 
 
 async def test_callback_state_mismatch(ac, kakao) -> None:
     await start_login(ac)
     res = await ac.get("/api/auth/kakao/callback", params={"code": "c", "state": "attacker"})
-    assert res.status_code == 400
-    assert res.json()["error"]["code"] == "OAUTH_STATE_INVALID"
-    # Failed attempts also burn the state cookie.
-    morsel, _ = set_cookies(res)[STATE_COOKIE_NAME]
-    assert morsel["max-age"] == "0"
+    assert_login_error(res, "OAUTH_STATE_INVALID")
     assert kakao.requests == []
 
 
@@ -216,13 +219,13 @@ async def test_callback_state_tampered(ac, kakao) -> None:
     forged = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
     ac.cookies.set(STATE_COOKIE_NAME, f"{forged}.{sig}")
     res = await ac.get("/api/auth/kakao/callback", params={"code": "c", "state": state})
-    assert res.status_code == 400
+    assert_login_error(res, "OAUTH_STATE_INVALID")
     assert kakao.requests == []
 
     for junk in ("garbage", "a.b", "..", f"{payload_b64}.{sig}x"):
         ac.cookies.set(STATE_COOKIE_NAME, junk)
         res = await ac.get("/api/auth/kakao/callback", params={"code": "c", "state": state})
-        assert res.status_code == 400
+        assert_login_error(res, "OAUTH_STATE_INVALID")
 
 
 async def test_callback_state_signed_with_other_secret(sessionmaker, kakao) -> None:
@@ -232,7 +235,7 @@ async def test_callback_state_signed_with_other_secret(sessionmaker, kakao) -> N
         state, cookie = await start_login(a)
         b.cookies.set(STATE_COOKIE_NAME, cookie)
         res = await b.get("/api/auth/kakao/callback", params={"code": "c", "state": state})
-    assert res.status_code == 400
+    assert_login_error(res, "OAUTH_STATE_INVALID")
 
 
 async def test_callback_state_expired(ac, kakao, monkeypatch) -> None:
@@ -242,7 +245,7 @@ async def test_callback_state_expired(ac, kakao, monkeypatch) -> None:
     real = oauth_state.utcnow
     monkeypatch.setattr(oauth_state, "utcnow", lambda: real() + timedelta(minutes=11))
     res = await ac.get("/api/auth/kakao/callback", params={"code": "c", "state": state})
-    assert res.status_code == 400
+    assert_login_error(res, "OAUTH_STATE_INVALID")
     assert kakao.requests == []
 
 
@@ -267,7 +270,7 @@ async def test_callback_kakao_error_redirects_without_login(ac, kakao, sessionma
 
 async def test_callback_kakao_error_still_requires_state(ac) -> None:
     res = await ac.get("/api/auth/kakao/callback", params={"error": "access_denied"})
-    assert res.status_code == 400
+    assert_login_error(res, "OAUTH_STATE_INVALID")
 
 
 async def test_callback_creates_new_user_and_session(ac, kakao, sessionmaker, settings) -> None:
@@ -371,9 +374,7 @@ async def test_callback_kakao_failures(ac, kakao, sessionmaker, setup) -> None:
     for k, v in setup.items():
         setattr(kakao, k, v)
     res = await complete_login(ac)
-    assert res.status_code == 502
-    assert res.json() == {"error": {"code": "KAKAO_LOGIN_FAILED", "message": "Kakao login failed"}}
-    assert SESSION_COOKIE_NAME not in set_cookies(res)
+    assert_login_error(res, "KAKAO_LOGIN_FAILED")
     assert "kakao-access-xyz" not in res.text
     async with sessionmaker() as db:
         assert (await db.scalars(select(Session))).all() == []
@@ -382,7 +383,7 @@ async def test_callback_kakao_failures(ac, kakao, sessionmaker, setup) -> None:
 async def test_callback_without_code(ac) -> None:
     state, _ = await start_login(ac)
     res = await ac.get("/api/auth/kakao/callback", params={"state": state})
-    assert res.status_code == 502
+    assert_login_error(res, "KAKAO_LOGIN_FAILED")
 
 
 # --------------------------------------------------------------------------- sessions
@@ -522,3 +523,56 @@ def test_dev_login_never_in_prod() -> None:
         app_env="prod", dev_login_enabled=True, public_base_url="https://stamp.example"
     )
     assert not s.dev_login_active
+
+
+async def test_callback_oversized_params_redirect_not_422(ac, kakao) -> None:
+    state, _ = await start_login(ac)
+    res = await ac.get("/api/auth/kakao/callback", params={"code": "c", "state": "x" * 300})
+    assert_login_error(res, "OAUTH_STATE_INVALID")
+    state, _ = await start_login(ac)
+    res = await ac.get("/api/auth/kakao/callback", params={"code": "c" * 2000, "state": state})
+    assert_login_error(res, "KAKAO_LOGIN_FAILED")
+    assert kakao.requests == []
+
+
+async def test_login_error_url_carries_no_other_data(ac, kakao) -> None:
+    kakao.token_status = 400
+    state, _ = await start_login(ac, "/c/secret-token")
+    res = await ac.get(
+        "/api/auth/kakao/callback",
+        params={"code": "the-code", "state": state, "error_description": "x"},
+    )
+    loc = urlsplit(res.headers["location"])
+    assert parse_qs(loc.query) == {"login_error": ["KAKAO_LOGIN_FAILED"]}
+    assert (loc.path, loc.fragment) == ("/", "")
+    assert "secret-token" not in res.headers["location"]
+    assert "the-code" not in res.headers["location"]
+
+
+@pytest.mark.parametrize(
+    ("app_env", "base", "secure"),
+    [
+        ("test", "http://localhost:5173", False),
+        ("dev", "http://localhost:5173", False),
+        ("test", "https://staging.example", True),
+        ("dev", "HTTPS://staging.example", True),
+        ("prod", "https://stamp.example", True),
+    ],
+)
+async def test_secure_flag_follows_https_or_prod(sessionmaker, kakao, app_env, base, secure):
+    s = make_settings(app_env=app_env, public_base_url=base)
+    assert s.secure_cookies is secure
+    app = build_app(sessionmaker, s, kakao)
+    async with client_for(app) as c:
+        res = await c.get("/api/auth/kakao/login")
+        assert bool(set_cookies(res)[STATE_COOKIE_NAME][0]["secure"]) is secure
+        state = parse_qs(urlsplit(res.headers["location"]).query)["state"][0]
+        c.cookies.set(STATE_COOKIE_NAME, res.cookies[STATE_COOKIE_NAME])
+        res = await c.get("/api/auth/kakao/callback", params={"code": "a", "state": state})
+        cookies = set_cookies(res)
+        assert bool(cookies[SESSION_COOKIE_NAME][0]["secure"]) is secure
+        assert bool(cookies[STATE_COOKIE_NAME][0]["secure"]) is secure
+    # Logout's clearing cookie carries the same flag.
+    cleared = Response()
+    clear_session_cookie(cleared, s)
+    assert ("secure" in cleared.headers["set-cookie"].lower()) is secure

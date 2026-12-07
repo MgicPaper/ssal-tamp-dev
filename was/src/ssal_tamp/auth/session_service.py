@@ -32,7 +32,7 @@ def set_session_cookie(response: Response, token: str, settings: Settings) -> No
         token,
         max_age=int(session_ttl(settings).total_seconds()),
         path=SESSION_COOKIE_PATH,
-        secure=settings.is_prod,
+        secure=settings.secure_cookies,
         httponly=True,
         samesite="lax",
     )
@@ -42,7 +42,7 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(
         SESSION_COOKIE_NAME,
         path=SESSION_COOKIE_PATH,
-        secure=settings.is_prod,
+        secure=settings.secure_cookies,
         httponly=True,
         samesite="lax",
     )
