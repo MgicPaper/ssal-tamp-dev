@@ -1,8 +1,12 @@
-"""/api/auth routes: Kakao login/callback, me, logout, and the dev-only login."""
+"""/api/auth routes: Kakao login/callback, me, logout, unlink webhook, the dev-only
+login/status, and POST /api/me/withdraw (owned here because it is session/Kakao logic)."""
+
+import logging
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse, Response
-from pydantic import Field
+from pydantic import Field, StrictBool, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ssal_tamp.auth.deps import get_current_user
@@ -27,6 +31,12 @@ from ssal_tamp.auth.session_service import (
     session_cookie_name,
     start_login,
 )
+from ssal_tamp.auth.withdrawal import (
+    is_tombstone,
+    kakao_ref,
+    withdraw_by_kakao_id,
+    withdraw_user,
+)
 from ssal_tamp.core.config import Settings, get_settings, normalize_origin
 from ssal_tamp.core.db import get_session
 from ssal_tamp.core.errors import AppError
@@ -38,8 +48,11 @@ from ssal_tamp.schemas.common import ApiModel
 MAX_CODE_LEN = 1024
 MAX_STATE_LEN = 256
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 dev_router = APIRouter(prefix="/api/auth/dev", tags=["auth-dev"])
+account_router = APIRouter(prefix="/api/me", tags=["me"])
 
 
 def oauth_state_invalid() -> AppError:
@@ -182,6 +195,8 @@ async def dev_login(
     DEV_LOGIN_ENABLED=true (see main.create_app); the check below is a second guard."""
     if not settings.dev_login_active:
         raise AppError("NOT_FOUND", 404, "Not Found")
+    if is_tombstone(body.kakao_id):
+        raise AppError("VALIDATION_ERROR", 422, "Invalid request: kakao_id")
     user = await start_login(
         db,
         response,
@@ -191,3 +206,108 @@ async def dev_login(
         previous_token=request.cookies.get(session_cookie_name(settings)),
     )
     return MeResponse(id=user.id, nickname=user.nickname)
+
+
+class DevStatusResponse(ApiModel):
+    dev_login: bool
+
+
+@dev_router.get("/status", response_model=DevStatusResponse)
+async def dev_status(settings: Settings = Depends(get_settings)) -> DevStatusResponse:
+    """Lets the SPA decide at runtime whether to show a dev login button. Mounted under
+    exactly the same conditions as dev login, so it 404s otherwise."""
+    if not settings.dev_login_active:
+        raise AppError("NOT_FOUND", 404, "Not Found")
+    return DevStatusResponse(dev_login=True)
+
+
+# --------------------------------------------------------------------------- withdrawal
+
+
+class WithdrawRequest(ApiModel):
+    confirm: StrictBool
+
+    @field_validator("confirm")
+    @classmethod
+    def _must_confirm(cls, v: bool) -> bool:
+        if v is not True:
+            raise ValueError("confirm must be true")
+        return v
+
+
+@account_router.post("/withdraw", status_code=204, response_class=Response)
+async def withdraw(
+    body: WithdrawRequest,
+    user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_session),
+    kakao: KakaoAuthService = Depends(get_kakao_service),
+) -> Response:
+    """Irreversible account withdrawal (ARCHITECTURE.md 3-1, I2 option B)."""
+    original_kakao_id = await withdraw_user(db, user)
+    if original_kakao_id is not None:
+        # After the commit: a Kakao failure is logged and never undoes the withdrawal.
+        await kakao.unlink_user(original_kakao_id)
+    response = Response(status_code=204)
+    clear_session_cookie(response, settings)
+    return response
+
+
+# --------------------------------------------------------------------------- unlink webhook
+
+
+async def _webhook_params(request: Request) -> dict[str, str]:
+    """Kakao sends GET with a query string or POST with a form body (same names)."""
+    params = {k: v for k, v in request.query_params.items()}
+    if request.method == "POST":
+        body = (await request.body())[:8192].decode("utf-8", errors="replace")
+        for k, values in parse_qs(body, keep_blank_values=True).items():
+            params[k] = values[0]
+    return params
+
+
+@router.api_route(
+    "/kakao/unlink-webhook",
+    methods=["GET", "POST"],
+    status_code=200,
+    response_class=Response,
+    include_in_schema=False,  # server-to-server; also avoids a duplicate operation id
+)
+async def kakao_unlink_webhook(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    """Kakao "연결 해제 웹훅": https://developers.kakao.com/docs/ko/kakaologin/callback#unlink
+
+    Authenticated by `Authorization: KakaoAK <primary admin key>` (constant-time compare).
+    Once authenticated it always answers 200 (Kakao expects 200 within 3 s even for
+    unknown users), applying the same withdrawal as POST /api/me/withdraw. Kakao has
+    already unlinked the user, so the unlink API is not called again.
+    """
+    key = settings.webhook_admin_key
+    if not key:
+        logger.warning("unlink webhook rejected: KAKAO_ADMIN_KEY is not configured")
+        raise AppError.unauthorized("Webhook authentication failed")
+    supplied = request.headers.get("authorization", "")
+    if not constant_time_equals(supplied, f"KakaoAK {key}"):
+        logger.warning("unlink webhook rejected: bad Authorization header")
+        raise AppError.unauthorized("Webhook authentication failed")
+
+    params = await _webhook_params(request)
+    app_id = params.get("app_id", "")
+    if settings.kakao_app_id and app_id and app_id != settings.kakao_app_id:
+        logger.warning("unlink webhook ignored: app_id mismatch")
+        return Response(status_code=200)
+    kakao_id = params.get("user_id", "").strip()
+    if not kakao_id.isdigit():
+        logger.warning("unlink webhook ignored: missing or non-numeric user_id")
+        return Response(status_code=200)
+    withdrawn = await withdraw_by_kakao_id(db, kakao_id)
+    logger.info(
+        "unlink webhook: referrer_type=%s kakao_ref=%s withdrawn=%s",
+        params.get("referrer_type", "")[:40],
+        kakao_ref(kakao_id),
+        withdrawn,
+    )
+    return Response(status_code=200)

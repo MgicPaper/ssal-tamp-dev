@@ -357,16 +357,23 @@ async def test_callback_missing_nickname_keeps_existing(ac, kakao, sessionmaker)
         assert (await db.scalar(select(User))).nickname == "Kim"
 
 
-async def test_callback_reactivates_deleted_user(ac, kakao, sessionmaker) -> None:
+async def test_callback_never_reactivates_legacy_deleted_user(ac, kakao, sessionmaker) -> None:
+    # A row soft-deleted before tombstoning existed still holds the real kakao_id: login
+    # scrubs it and creates a NEW user (I2 option B), never reactivating the old one.
     async with sessionmaker() as db:
-        db.add(User(kakao_id="4242", nickname="old", deleted_at=utcnow()))
+        old = User(kakao_id="4242", nickname="old", deleted_at=utcnow())
+        db.add(old)
         await db.commit()
+        old_id = old.id
     res = await complete_login(ac)
     assert res.status_code == 302
     async with sessionmaker() as db:
-        users = (await db.scalars(select(User))).all()
-    assert len(users) == 1 and users[0].deleted_at is None
-    assert (await ac.get("/api/auth/me")).status_code == 200
+        users = {u.id: u for u in (await db.scalars(select(User))).all()}
+    assert len(users) == 2
+    assert users[old_id].deleted_at is not None
+    assert users[old_id].kakao_id.startswith("deleted:") and users[old_id].nickname is None
+    me = await ac.get("/api/auth/me")
+    assert me.status_code == 200 and me.json()["id"] != old_id
 
 
 async def test_session_fixation_preplanted_cookie_not_reused(ac, sessionmaker) -> None:
