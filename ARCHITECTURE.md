@@ -136,7 +136,8 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `GET /api/me/coupons` | `200 [{"id": str, "store": StoreRef, "status": "active"\|"used"\|"expired", "issued_at": str}]` |
 | `GET /api/public/promotions` | `200 [{"store": StoreRef, "promo_text": str}]` |
 | `POST /api/me/withdraw` body `{"confirm": true}` | `204` (회원 탈퇴, 세션 쿠키 삭제) |
-| `POST /api/auth/kakao/unlink-webhook` | 카카오 "연결 끊기 알림" 수신 (카카오 서버 → 우리 서버, Admin 키로 검증) |
+| `GET\|POST /api/auth/kakao/unlink-webhook` | 카카오 "연결 해제 웹훅" 수신 (카카오 서버 → 우리 서버, `Authorization: KakaoAK <대표 어드민 키>` 검증, 인증 후엔 항상 200) |
+| `GET /api/auth/dev/status` | `200 {"dev_login": true}`. **dev 전용**, 그 외 404 (SPA가 개발용 로그인 버튼 표시 여부 판단) |
 | `POST /api/auth/dev/login` body `{"kakao_id": str, "nickname": str\|null}` | `200 {"id","nickname"}` + 세션 쿠키. **dev 전용**, 그 외 404 |
 
 에러 응답 형식: `{"error": {"code": str, "message": str}}`
