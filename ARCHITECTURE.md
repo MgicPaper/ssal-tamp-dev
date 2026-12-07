@@ -1,0 +1,226 @@
+# ssal-tamp 아키텍처 (데모 v0)
+
+> 목표: **"QR 한 번 찍으면 끝"**. 태블릿·PIN·전화번호 입력 없이 일회용 QR로 자동 적립.
+> 기존 `worckflow.md`의 PIN 방식은 **일회용 QR 토큰 방식으로 대체**한다.
+
+---
+
+## 1. 전체 구성
+
+```
++--------------------------+        +-------------------------------------------+
+|  Store Client (데모)      |        |  Customer Client (React SPA, 모바일 웹)     |
+|  - /store 데모 페이지      |        |  - /c/:token   적립 처리 화면               |
+|  - 결제마다 QR 발급/표시    |        |  - /           내 스탬프 / 행사 매장          |
+|  - 적립 완료 폴링          |        |  - /login      카카오 로그인 진입             |
++------------+-------------+        +---------------------+---------------------+
+             | X-Store-Key (HTTPS)                        | HttpOnly 세션 쿠키 (HTTPS)
+             v                                            v
++-------------------------------------------------------------------------------+
+|                Nginx / Cloudflare  (같은 도메인: /  → SPA, /api → FastAPI)        |
+|                TLS 종료, rate limit, 보안 헤더                                    |
++---------------------------------------+---------------------------------------+
+                                        v
++-------------------------------------------------------------------------------+
+|                               FastAPI (was/)                                   |
+|  [Routers]                                                                    |
+|   /api/store/*    : 업체용 — QR 토큰 발급, 토큰 상태 조회      (업체 키 인증)      |
+|   /api/auth/*     : 카카오 로그인/콜백, 로그아웃, me          (세션 쿠키)        |
+|   /api/stamps/*   : 적립(claim)                              (세션 쿠키)        |
+|   /api/me/*       : 내 스탬프 카드 / 쿠폰                      (세션 쿠키)        |
+|   /api/public/*   : 행사 매장, QR 미리보기                     (공개)             |
+|  [Services]                                                                   |
+|   QrTokenService    : 토큰 생성(난수) / 해시 저장 / 원자적 소비                     |
+|   KakaoAuthService  : code → token 교환, kakao_id 조회 (카카오 토큰은 저장 안 함)    |
+|   StampPolicyService: 쿨타임, 목표 달성 시 쿠폰 발급                                |
+|  [Data] SQLAlchemy 2.x (async) + Pydantic v2                                  |
++---------------------+-----------------------------------+---------------------+
+                      v                                   v
+               +-------------+                    +------------------+
+               |   MySQL     |                    | Kakao OAuth      |
+               +-------------+                    +------------------+
+```
+
+- **SPA와 API는 같은 도메인**(`/`, `/api`)으로 서빙 → 쿠키를 `SameSite=Lax`로 쓸 수 있고 CORS 설정이 필요 없음.
+- 데모 단계에서 Redis는 생략. 토큰은 MySQL 테이블 + 만료 시각으로 충분 (만료분은 주기적 삭제).
+
+---
+
+## 2. 핵심 플로우
+
+### 2-1. QR 발급 (업체 → 서버)
+
+```
+Store Client                         FastAPI                         MySQL
+    | POST /api/store/qr-tokens         |                               |
+    | X-Store-Key: sk_live_xxx          |                               |
+    | {"type":"accumulate","count":1}   |                               |
+    |---------------------------------->| 키 검증(해시 비교) → store 확정   |
+    |                                   | token = secrets.token_urlsafe(32)
+    |                                   | INSERT qr_tokens(sha256(token), store_id, expires_at=now+5m)
+    |<----------------------------------|                               |
+    | {"id":..., "url":"https://도메인/c/<token>", "expires_at":...}      |
+    | → 화면에 QR 렌더링, GET /api/store/qr-tokens/{id} 폴링 → "적립 완료" 표시
+```
+
+### 2-2. 적립 (소비자)
+
+```
+Phone                         SPA(/c/:token)                FastAPI                  Kakao
+ | QR 스캔 → /c/<token>           |                            |                        |
+ |------------------------------>| GET /api/auth/me           |                        |
+ |                               |--------------------------->|                        |
+ |                               |  401 (비회원)               |                        |
+ |                               | location = /api/auth/kakao/login?next=/c/<token>    |
+ |                               |--------------------------->| state 생성 → 쿠키 저장    |
+ |<----------------------------------------- 302 kauth.kakao.com/authorize?state=...   |
+ |---------------------------------------------------------------------------------->|
+ |<-------------------------------------------- 302 /api/auth/kakao/callback?code&state
+ |---------------------------------------------------------->| state 검증              |
+ |                                                           | code→token 교환 ------->|
+ |                                                           | kakao_id 조회 --------->|
+ |                                                           | users upsert, 세션 쿠키 발급
+ |<---------------------------------------- 302 next(=/c/<token>, 화이트리스트 검증)     |
+ |------------------------------>| GET /api/auth/me → 200     |                        |
+ |                               | POST /api/stamps/claim {token}                      |
+ |                               |--------------------------->| 트랜잭션:               |
+ |                               |                            |  1) UPDATE qr_tokens SET used_by, used_at
+ |                               |                            |     WHERE hash=? AND used_at IS NULL
+ |                               |                            |       AND expires_at > NOW()   (rowcount==1?)
+ |                               |                            |  2) 쿨타임 검사           |
+ |                               |                            |  3) stamp_logs INSERT, stamp_cards +1
+ |                               |                            |  4) 목표 도달 시 coupons INSERT
+ |                               |<---------------------------| {store, count, goal, coupon?}
+ |  "OO카페 스탬프 4/10 적립 완료!" |                            |                        |
+```
+
+이미 로그인된 재방문 고객은 **스캔 → 1초 내 적립 완료** (로그인 단계 전부 생략).
+
+### 2-3. 도메인 직접 접속
+
+- 비로그인: 행사 매장 목록(`GET /api/public/promotions`) + 카카오 로그인 버튼
+- 로그인: 매장별 스탬프 카드(`GET /api/me/stamp-cards`), 쿠폰함(`GET /api/me/coupons`) + 행사 매장
+
+---
+
+## 3. API 목록
+
+| Method | Path | 인증 | 설명 |
+|---|---|---|---|
+| POST | `/api/store/qr-tokens` | 업체 키 | 일회용 QR 토큰 발급 (`type`: `accumulate`, 추후 `redeem`) |
+| GET  | `/api/store/qr-tokens/{id}` | 업체 키 | 토큰 상태(`issued`/`claimed`/`expired`) — POS 화면 피드백용 |
+| GET  | `/api/auth/kakao/login?next=` | - | state 생성 후 카카오 인가 페이지로 302 |
+| GET  | `/api/auth/kakao/callback` | - | state 검증, 유저 upsert, 세션 쿠키 발급, `next`로 302 |
+| GET  | `/api/auth/me` | 세션 | 로그인 여부/프로필 |
+| POST | `/api/auth/logout` | 세션 | 쿠키 삭제 + 세션 폐기 |
+| GET  | `/api/public/qr/{token}` | - | 토큰 미리보기: 매장명·유효 여부만 (로그인 전 "OO카페 적립" 문구 표시용) |
+| POST | `/api/stamps/claim` | 세션 | 토큰 소비 + 적립 (body에 token) |
+| GET  | `/api/me/stamp-cards` | 세션 | 매장별 스탬프 개수/목표 |
+| GET  | `/api/me/coupons` | 세션 | 보유 쿠폰 |
+| GET  | `/api/public/promotions` | - | 행사중 매장(광고) |
+
+---
+
+## 4. 데이터 모델
+
+```
+users        (id PK, kakao_id UNIQUE, nickname, created_at, deleted_at)
+stores       (id PK, public_id UNIQUE, name, stamp_goal, reward_text,
+              cooldown_sec, is_promoted, promo_text, created_at)
+store_keys   (id PK, store_id FK, key_hash UNIQUE, label, revoked_at, created_at)
+qr_tokens    (id PK, token_hash CHAR(64) UNIQUE, store_id FK, type, count,
+              expires_at, used_at NULL, used_by NULL FK users, created_at)
+stamp_cards  (user_id, store_id, count, updated_at,  PK(user_id, store_id))
+stamp_logs   (id PK, user_id, store_id, qr_token_id UNIQUE FK, delta, created_at)
+coupons      (id PK, user_id, store_id, status, issued_at, used_at)
+sessions     (id PK, user_id, token_hash UNIQUE, expires_at, revoked_at)   -- 선택
+```
+
+- `stamp_logs.qr_token_id UNIQUE` → 원자적 UPDATE가 뚫려도 **DB 레벨에서 중복 적립 이중 차단**.
+- `stamp_cards`는 조회용 캐시, `stamp_logs`가 원장(ledger). 같은 트랜잭션에서 갱신.
+- 외부 노출 ID는 `public_id`(ULID 등) 사용 → `store=123` 같은 순차 ID 열거 방지.
+
+---
+
+## 5. 보안 검토 (중요도 순)
+
+### 🔴 치명적 — 데모에서도 반드시
+
+1. **QR 발급 엔드포인트 무인증 금지**
+   `GET /QR?store=123`이 열려 있으면 누구나 무한 적립 가능 → 서비스 신뢰 즉시 붕괴.
+   데모에서도 최소한 **매장별 API 키(`X-Store-Key`, DB에는 해시 저장)** 를 건다. "추후 추가"는 리스크가 큼.
+2. **GET → POST 변경**
+   토큰 생성은 상태 변경. GET이면 브라우저 프리페치·링크 미리보기·CDN 캐시·액세스 로그·Referer로 토큰이 새거나 중복 생성됨.
+3. **토큰은 추측 불가능한 난수 + 단일 사용 + 짧은 만료**
+   `secrets.token_urlsafe(32)`(256bit), DB에는 SHA-256 해시만 저장, TTL 5분.
+   소비는 **조건부 UPDATE 1문장**(rowcount 확인)으로 처리 → 동시 요청 race condition 차단.
+4. **OAuth `state` 검증 + `next` 오픈 리다이렉트 차단**
+   `state`는 난수로 만들어 짧은 수명의 HttpOnly 쿠키에 저장 후 콜백에서 비교(CSRF 로그인 방지).
+   `next`는 `/`로 시작하는 **상대경로만** 허용(`//evil.com`, `/\evil.com` 거부).
+5. **카카오 code 교환은 서버에서만**
+   `client_secret`과 카카오 access token은 브라우저에 절대 노출하지 않음. kakao_id만 얻고 카카오 토큰은 저장하지 않음.
+
+### 🟠 높음
+
+6. **세션은 HttpOnly 쿠키** (`Secure; HttpOnly; SameSite=Lax; Path=/`)
+   JWT를 localStorage에 두면 XSS 한 번에 탈취됨. 자체 JWT를 쓰더라도 쿠키에 담는다.
+   CSRF: SameSite=Lax + 상태 변경은 전부 POST + JSON + `Origin` 헤더 검사.
+7. **QR 가로채기(어깨너머 촬영)**
+   카운터 QR을 뒤 손님이 먼저 찍으면 그 사람에게 적립됨. 대응:
+   - TTL을 짧게, POS에서 `claimed` 상태를 폴링해 **"적립 완료" 즉시 표시** → 점원/손님이 바로 인지
+   - (선택) 첫 스캔 시 토큰을 그 브라우저에 **잠금**(`claim_nonce` 쿠키) → 로그인 중에 타인이 가로채지 못함
+8. **Rate limit**: `/api/stamps/claim`, `/api/auth/*`, `/api/public/qr/*`에 IP·유저 기준 제한 (Nginx `limit_req` 또는 slowapi).
+9. **쿨타임 정책**: 같은 유저·같은 매장 N분 내 재적립 차단 (`stores.cooldown_sec`). 업체 키 유출 시 피해 상한선 역할.
+10. **업체 키 관리**: 키 폐기(`revoked_at`) 가능해야 하고, 발급 로그 남김. 매장당 시간당 발급량 상한.
+
+### 🟡 중간
+
+11. 보안 헤더: `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy: no-referrer`(토큰 URL Referer 유출 방지), HSTS.
+12. 토큰을 로그에 남기지 않기 — Nginx 액세스 로그에서 `/c/` 경로 마스킹.
+13. 개인정보: 카카오 동의항목은 **최소(닉네임만, 또는 아무것도 없이 ID만)**. 회원탈퇴·카카오 연결끊기 웹훅 처리 필요.
+
+---
+
+## 6. 편의성 / 접근성 개선 제안
+
+| 제안 | 이유 |
+|---|---|
+| **로그인 세션 길게 (30~90일, 슬라이딩)** | "초경량"의 핵심은 재방문 시 로그인 화면이 아예 안 뜨는 것 |
+| **로그인 전 `/api/public/qr/{token}` 미리보기** | "OO카페 스탬프 적립 – 카카오로 1초 로그인" 문구로 이탈 감소 |
+| **QR URL을 짧게** (`https://도메인/c/<token>`) | QR 밀도가 낮아져 저화질 카메라/먼 거리에서도 인식 잘 됨. `store`, `type`은 토큰에 묶고 URL에서 제거 |
+| **카카오톡 인앱 브라우저 고려** | 카톡 QR 스캐너로 찍으면 인앱 브라우저 → 카카오 로그인 거의 자동. 기본 카메라 앱 사용자는 외부 브라우저라 세션이 분리될 수 있음 |
+| **PWA (홈 화면 추가)** | 앱 설치 없이 스탬프 보드 바로 열기 |
+| **결과 화면 접근성** | 큰 글자·고대비, 적립 결과를 `aria-live`로 낭독, 색만으로 상태 구분 금지, 햅틱(`navigator.vibrate`) |
+| **실패 메시지를 구체적으로** | "만료된 QR이에요. 점원에게 새 QR을 요청해주세요" / "이미 적립된 QR이에요" 등 |
+| **QR 인식 실패 대비 6자리 수동 코드** (선택) | 카메라 고장·저시력 사용자 대비. 단, 짧은 코드는 brute-force 대상이므로 TTL·rate limit 필수 |
+| **쿠폰 사용은 역방향으로** (추후) | 쿠폰 사용 시 고객 화면에 일회용 코드 → 점원이 확인/스캔. 고객이 혼자 "사용" 누르는 방식은 부정 사용 위험 |
+
+---
+
+## 7. 디렉터리 구조 제안
+
+```
+ssal-tamp/
+├─ was/                       # FastAPI (기존 폴더 유지)
+│  └─ src/ssal_tamp/
+│     ├─ main.py              # app 생성, 라우터 등록, 보안 미들웨어
+│     ├─ core/                # config(pydantic-settings), db, security(해시/세션), rate limit
+│     ├─ auth/                # router, kakao_service, session
+│     ├─ store/               # router(qr-tokens), store_key 인증 dependency
+│     ├─ customer/            # router(claim, me/*), stamp_policy_service
+│     ├─ public/              # promotions, qr preview
+│     └─ models/ schemas/     # SQLAlchemy 모델, Pydantic 스키마
+├─ web/                       # React (Vite) — 고객 SPA + /store 데모 페이지
+└─ deploy/                    # nginx.conf, docker-compose (mysql, was, nginx)
+```
+
+> 참고: `was/pyproject.toml`의 `src/` 아래가 현재 `auth/customer/store`로 바로 있는데, uv_build는 `src/ssal_tamp/` 패키지를 기대하므로 한 단계 감싸야 `ssal-tamp` 스크립트가 동작한다.
+
+---
+
+## 8. 데모 이후 (POS/키오스크 연동 시)
+
+- 업체 키 → 기기별 키 / mTLS / OAuth client credentials로 강화
+- POS 연동 시 결제 금액·주문번호를 토큰에 묶어 "결제 1건 = 토큰 1개" 보장 (`qr_tokens.order_ref UNIQUE`)
+- 토큰 저장소를 Redis로 이전 (TTL 자동 만료, 높은 QPS)
+- 업체용 관리자 페이지 (적립 통계, 행사 등록)
