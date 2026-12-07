@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, ApiError, type ClaimResult, type ErrorCode, type StoreRef } from "../api";
+import { DevLoginPanel } from "../components/DevLoginPanel";
 import { KakaoLoginButton } from "../components/KakaoLoginButton";
 import { LiveStatus } from "../components/LiveStatus";
 import { StampGrid } from "../components/StampGrid";
@@ -187,6 +188,7 @@ export function ClaimPage() {
       {phase.kind === "login" && (
         <div className="stack">
           <KakaoLoginButton next={`/c/${token}`} onMockLoggedIn={() => setAttempt((n) => n + 1)} />
+          <DevLoginPanel onLoggedIn={() => setAttempt((n) => n + 1)} />
           <p className="hint">가입 절차 없이 카카오 계정으로 바로 적립돼요.</p>
         </div>
       )}
@@ -244,6 +246,7 @@ export function ClaimPage() {
         <div className="stack">
           <p className="hint">직접 적립하신 QR이라면 로그인해서 적립 결과를 확인할 수 있어요.</p>
           <KakaoLoginButton next={`/c/${token}`} onMockLoggedIn={() => setAttempt((n) => n + 1)} />
+          <DevLoginPanel onLoggedIn={() => setAttempt((n) => n + 1)} />
         </div>
       )}
 

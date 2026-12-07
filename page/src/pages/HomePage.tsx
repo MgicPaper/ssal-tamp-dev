@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { api, isLoginErrorCode, type Coupon, type CouponStatus, type Me, type Promotion, type StampCard } from "../api";
+import { DevLoginPanel } from "../components/DevLoginPanel";
 import { KakaoLoginButton } from "../components/KakaoLoginButton";
+import { WithdrawSection } from "../components/WithdrawSection";
 import { LiveStatus } from "../components/LiveStatus";
 import { StampGrid } from "../components/StampGrid";
 import { ERROR_MESSAGES, errorCode, errorMessage, formatDate, isAbort } from "../lib/messages";
@@ -119,6 +121,12 @@ export function HomePage() {
               setReload((n) => n + 1);
             }}
           />
+          <DevLoginPanel
+            onLoggedIn={() => {
+              setNotice({ tone: "info", text: "개발용 계정으로 로그인했어요." });
+              setReload((n) => n + 1);
+            }}
+          />
         </section>
       )}
 
@@ -180,6 +188,17 @@ export function HomePage() {
               </ul>
             )}
           </section>
+
+          <WithdrawSection
+            onWithdrawn={() => {
+              setNotice({
+                tone: "info",
+                text: "회원 탈퇴가 완료됐어요. 스탬프와 쿠폰이 모두 삭제됐어요. 그동안 이용해주셔서 감사해요.",
+              });
+              setReload((n) => n + 1);
+            }}
+            onSessionLost={() => setReload((n) => n + 1)}
+          />
         </>
       )}
 

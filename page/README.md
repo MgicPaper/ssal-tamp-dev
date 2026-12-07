@@ -30,6 +30,23 @@ The mock is tree-shaken out of normal builds.
   The countdown runs from `ttl_seconds` on a monotonic clock, not from `expires_at`.
   The "(모의) 손님이 스캔한 것으로 처리" button marks the QR as claimed so polling shows "적립 완료".
 
+- Users: data is per user. The Kakao button logs in the seeded "데모 손님" (3 + 7 stamps).
+- Dev login: shown on `/` and `/c/:token` because the mock's `GET /api/auth/dev/status` answers
+  `{"dev_login": true}`. Add `?mock_dev_login=0` to any URL to model the 404 (panel hidden).
+  Presets "테스트 손님 A/B/C" use `kakao_id` `dev-tester-a/b/c`; a typed nickname maps to a stable
+  `dev-name-<hash>` id. Each starts from zero.
+- 회원 탈퇴 (home, logged in): confirmation with a required checkbox; on 204 the user is deleted and a
+  new login starts from zero.
+
+## Dev login and LAN testing (real mode)
+
+At startup the SPA calls `GET /api/auth/dev/status` once. Only `200 {"dev_login": true}` shows the
+"개발용 로그인" panel, which POSTs `/api/auth/dev/login` and then continues the same flow (on `/c/:token`
+it claims). Any other answer (404 on non-dev servers) hides it silently. All URLs are relative; the
+`/store` QR renders exactly the `url` the server returns (built from `PUBLIC_BASE_URL`), so phone tests
+work through `http://<LAN IP>:8080` without SPA changes. `localhost` appears only in `vite.config.ts`
+as the dev-server proxy target.
+
 ## Security notes
 
 - No auth state in `localStorage` (enforced by an ESLint rule). Session is the backend's HttpOnly cookie;
