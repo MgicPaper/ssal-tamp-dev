@@ -1,0 +1,101 @@
+// Types mirror ARCHITECTURE.md section 3-1 exactly. Do not change field names
+// without updating the contract.
+
+export interface StoreRef {
+  public_id: string;
+  name: string;
+}
+
+export type QrTokenStatus = "issued" | "claimed" | "expired";
+
+export interface QrTokenIssued {
+  id: string;
+  url: string;
+  expires_at: string;
+}
+
+export interface QrTokenState {
+  id: string;
+  status: QrTokenStatus;
+  claimed_at: string | null;
+}
+
+export interface Me {
+  id: string;
+  nickname: string | null;
+}
+
+export type TokenReason = "TOKEN_INVALID" | "TOKEN_EXPIRED" | "TOKEN_USED";
+
+export interface QrPreview {
+  store: StoreRef | null;
+  valid: boolean;
+  reason: TokenReason | null;
+}
+
+export interface ClaimResult {
+  store: StoreRef;
+  count: number;
+  goal: number;
+  coupon_issued: boolean;
+}
+
+export interface StampCard {
+  store: StoreRef;
+  count: number;
+  goal: number;
+  reward_text: string;
+}
+
+export type CouponStatus = "active" | "used" | "expired";
+
+export interface Coupon {
+  id: string;
+  store: StoreRef;
+  status: CouponStatus;
+  issued_at: string;
+}
+
+export interface Promotion {
+  store: StoreRef;
+  promo_text: string;
+}
+
+/** Error codes from the contract, plus two client-side codes. */
+export type ErrorCode =
+  | "UNAUTHORIZED"
+  | "STORE_KEY_INVALID"
+  | "TOKEN_INVALID"
+  | "TOKEN_EXPIRED"
+  | "TOKEN_USED"
+  | "COOLDOWN"
+  | "RATE_LIMITED"
+  | "VALIDATION_ERROR"
+  // client-side only:
+  | "NETWORK"
+  | "UNKNOWN";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: ErrorCode;
+
+  constructor(status: number, code: ErrorCode, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** The surface both the real HTTP client and the mock implement. */
+export interface Api {
+  issueQrToken(storeKey: string, signal?: AbortSignal): Promise<QrTokenIssued>;
+  getQrTokenState(storeKey: string, id: string, signal?: AbortSignal): Promise<QrTokenState>;
+  me(signal?: AbortSignal): Promise<Me>;
+  logout(): Promise<void>;
+  previewQr(token: string, signal?: AbortSignal): Promise<QrPreview>;
+  claim(token: string): Promise<ClaimResult>;
+  stampCards(signal?: AbortSignal): Promise<StampCard[]>;
+  coupons(signal?: AbortSignal): Promise<Coupon[]>;
+  promotions(signal?: AbortSignal): Promise<Promotion[]>;
+}
