@@ -1,0 +1,39 @@
+# LAN dev override: test with a phone on the same Wi-Fi. Layer it AFTER compose.dev.yml:
+#
+#   deploy/lan-ip.ps1 -Write        # or: deploy/lan-ip.sh --write   (sets DEV_LAN_HOST)
+#   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f deploy/compose.lan.yml --env-file deploy/.env up -d --build
+#
+# QR codes then encode http://$DEV_LAN_HOST:$DEV_HTTP_PORT/c/<token>, and nginx listens on
+# every interface of this PC.
+#
+# SECURITY: while this runs, anyone on the same network can reach the app, including
+# POST /api/auth/dev/login (log in as any user). Use it only on a network you trust and
+# stop it (`down`, or relaunch without this file) when done. See README "휴대폰으로 테스트하기 (LAN)".
+
+x-lan-env: &lan-env
+  PUBLIC_BASE_URL: http://${DEV_LAN_HOST:?set DEV_LAN_HOST in deploy/.env (run deploy/lan-ip.ps1 -Write)}:${DEV_HTTP_PORT:-8080}
+
+services:
+  migrate:
+    environment:
+      <<: *lan-env
+
+  cleanup:
+    environment:
+      <<: *lan-env
+
+  was:
+    environment:
+      <<: *lan-env
+      KAKAO_REDIRECT_URI: http://${DEV_LAN_HOST:?set DEV_LAN_HOST in deploy/.env}:${DEV_HTTP_PORT:-8080}/api/auth/kakao/callback
+      # Dev login normally mounts only for a loopback PUBLIC_BASE_URL; this lets it mount
+      # for a private (RFC 1918) address too. Still requires APP_ENV=dev.
+      DEV_LOGIN_ALLOW_PRIVATE_NETWORK: "true"
+      # Keep the PC browser on http://localhost:<port> working (CSRF Origin check).
+      # Note: this replaces any ALLOWED_ORIGINS from deploy/was.env while LAN mode runs.
+      ALLOWED_ORIGINS: http://localhost:${DEV_HTTP_PORT:-8080}
+
+  nginx:
+    # !override replaces compose.dev.yml's 127.0.0.1-only binding instead of adding to it.
+    ports: !override
+      - "0.0.0.0:${DEV_HTTP_PORT:-8080}:8080"

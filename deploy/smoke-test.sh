@@ -2,6 +2,11 @@
 # End-to-end smoke test of the running DEV stack, through nginx, with curl.
 #
 #   STORE_KEY=sk_live_... deploy/smoke-test.sh
+#   BASE=http://192.168.0.10:8080 STORE_KEY=sk_live_... deploy/smoke-test.sh   # LAN mode
+#
+# BASE must equal the stack's PUBLIC_BASE_URL (http://localhost:8080 in dev,
+# http://$DEV_LAN_HOST:$DEV_HTTP_PORT with compose.lan.yml): the claim's Origin header and
+# the QR url check both use it.
 #
 # Run from the repo root after `up` + seeding (see README.md). Exercises: health, security
 # headers, SPA fallback, dev login (cookie), QR issue with the store key, preview, claim
@@ -11,6 +16,7 @@
 set -euo pipefail
 
 BASE="${BASE:-http://localhost:8080}"
+BASE="${BASE%/}"
 : "${STORE_KEY:?set STORE_KEY to the key printed by the seed step}"
 COMPOSE=(docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env)
 JAR="$(mktemp)"
@@ -46,6 +52,10 @@ echo "$issued"
 url="$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' <<<"$issued")"
 token="${url##*/c/}"
 [[ -n "$token" && "$token" != "$url" ]] || fail "could not parse token from $url"
+# The QR must point at the origin we are testing through (PUBLIC_BASE_URL). With
+# BASE=http://<lan-ip>:8080 this proves compose.lan.yml is active: a phone can open it.
+[[ "$url" == "$BASE/c/"* ]] || fail "QR url $url does not start with $BASE/c/ (PUBLIC_BASE_URL mismatch)"
+echo "ok: QR url starts with $BASE/c/"
 
 step "SPA fallback for /c/<token>"
 curl -fsS -o /dev/null -w '%{http_code} %{content_type}\n' "$BASE/c/$token"
