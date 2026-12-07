@@ -135,6 +135,9 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `GET /api/me/stamp-cards` | `200 [{"store": StoreRef, "count": int, "goal": int, "reward_text": str}]` |
 | `GET /api/me/coupons` | `200 [{"id": str, "store": StoreRef, "status": "active"\|"used"\|"expired", "issued_at": str}]` |
 | `GET /api/public/promotions` | `200 [{"store": StoreRef, "promo_text": str}]` |
+| `POST /api/me/withdraw` body `{"confirm": true}` | `204` (회원 탈퇴, 세션 쿠키 삭제) |
+| `POST /api/auth/kakao/unlink-webhook` | 카카오 "연결 끊기 알림" 수신 (카카오 서버 → 우리 서버, Admin 키로 검증) |
+| `POST /api/auth/dev/login` body `{"kakao_id": str, "nickname": str\|null}` | `200 {"id","nickname"}` + 세션 쿠키. **dev 전용**, 그 외 404 |
 
 에러 응답 형식: `{"error": {"code": str, "message": str}}`
 
@@ -163,6 +166,8 @@ Phone                         SPA(/c/:token)                FastAPI             
 - **타 매장/없는 QR id 조회**: `404 TOKEN_INVALID`로 동일하게 응답한다.
 - **토큰 문자 집합**: `^[A-Za-z0-9_-]{1,128}$` (token_urlsafe).
 - **QR 미리보기**: 유효할 때만 `store`를 노출한다.
+- **회원 탈퇴 (I2, B안 확정)**: 탈퇴는 되돌릴 수 없다. 탈퇴 시 해당 유저의 모든 세션 폐기, 카카오 연결 끊기(Admin 키로 unlink API 호출), `kakao_id`를 식별 불가능한 tombstone 값으로 교체, `nickname` 삭제, `deleted_at` 기록, `stamp_cards`·`coupons` 삭제. `stamp_logs`는 개인정보 없는 tombstone 유저에 연결된 채 매장 통계용으로만 남는다. 같은 카카오 계정으로 다시 로그인하면 **새 유저**가 생성되고 0개부터 시작한다. 카카오에서 사용자가 직접 연결을 끊으면(unlink-webhook) 같은 탈퇴 처리를 한다.
+- **개발 단계 LAN 테스트**: QR URL은 `PUBLIC_BASE_URL` 기준이다. 휴대폰 테스트 시 `PUBLIC_BASE_URL=http://<PC의 LAN IP>:8080`로 띄운다. 개발용 로그인은 loopback 또는 (명시적 opt-in 시) 사설망 IP에서만 열리며, prod에서는 절대 열리지 않는다.
 
 ---
 
