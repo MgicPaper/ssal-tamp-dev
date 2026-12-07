@@ -1,5 +1,169 @@
-"""/api/auth routes. Endpoint logic is implemented by a separate task."""
+"""/api/auth routes: Kakao login/callback, me, logout, and the dev-only login."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import RedirectResponse, Response
+from pydantic import Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ssal_tamp.auth.deps import get_current_user
+from ssal_tamp.auth.kakao_service import (
+    KakaoAuthService,
+    get_kakao_service,
+    kakao_failed,
+    kakao_not_configured,
+)
+from ssal_tamp.auth.next_url import safe_next
+from ssal_tamp.auth.oauth_state import (
+    STATE_COOKIE_NAME,
+    STATE_COOKIE_PATH,
+    STATE_TTL_SECONDS,
+    OAuthState,
+    decode_state_cookie,
+    encode_state_cookie,
+)
+from ssal_tamp.auth.session_service import (
+    SESSION_COOKIE_NAME,
+    clear_session_cookie,
+    revoke_session_token,
+    start_login,
+)
+from ssal_tamp.core.config import Settings, get_settings, normalize_origin
+from ssal_tamp.core.db import get_session
+from ssal_tamp.core.errors import AppError, error_response
+from ssal_tamp.core.security import constant_time_equals, generate_token
+from ssal_tamp.models import User
+from ssal_tamp.schemas.auth import MeResponse
+from ssal_tamp.schemas.common import ApiModel
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+dev_router = APIRouter(prefix="/api/auth/dev", tags=["auth-dev"])
+
+
+def oauth_state_invalid() -> AppError:
+    return AppError("OAUTH_STATE_INVALID", 400, "Login session expired or invalid; try again")
+
+
+def _redirect(settings: Settings, path: str) -> RedirectResponse:
+    """302 to `path` on the SPA's origin. `path` must already be safe_next()-validated.
+    Using PUBLIC_BASE_URL's origin (not a relative Location) keeps dev working when the
+    Kakao callback hits the API port directly."""
+    base = normalize_origin(settings.public_base_url) or ""
+    return RedirectResponse(base + path, status_code=302)
+
+
+def _delete_state_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(
+        STATE_COOKIE_NAME,
+        path=STATE_COOKIE_PATH,
+        secure=settings.is_prod,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+@router.get("/kakao/login", status_code=302, response_class=RedirectResponse)
+async def kakao_login(
+    next: str | None = Query(default=None),
+    settings: Settings = Depends(get_settings),
+    kakao: KakaoAuthService = Depends(get_kakao_service),
+) -> RedirectResponse:
+    if not kakao.configured:
+        raise kakao_not_configured()
+    state = OAuthState(state=generate_token(), next=safe_next(next))
+    response = RedirectResponse(kakao.authorize_url(state.state), status_code=302)
+    response.set_cookie(
+        STATE_COOKIE_NAME,
+        encode_state_cookie(state, settings),
+        max_age=STATE_TTL_SECONDS,
+        path=STATE_COOKIE_PATH,
+        secure=settings.is_prod,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@router.get("/kakao/callback", status_code=302, response_class=RedirectResponse)
+async def kakao_callback(
+    request: Request,
+    code: str | None = Query(default=None, max_length=1024),
+    state: str | None = Query(default=None, max_length=256),
+    error: str | None = Query(default=None, max_length=256),
+    settings: Settings = Depends(get_settings),
+    kakao: KakaoAuthService = Depends(get_kakao_service),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    try:
+        saved = decode_state_cookie(request.cookies.get(STATE_COOKIE_NAME), settings)
+        if saved is None or not state or not constant_time_equals(state, saved.state):
+            raise oauth_state_invalid()
+        if error is not None:
+            # User cancelled consent (error=access_denied) or Kakao refused: no login.
+            response = _redirect(settings, saved.next)
+        else:
+            if not code:
+                raise kakao_failed()
+            profile = await kakao.fetch_profile(code)
+            response = _redirect(settings, saved.next)
+            await start_login(
+                db,
+                response,
+                settings,
+                kakao_id=profile.kakao_id,
+                nickname=profile.nickname,
+                previous_token=request.cookies.get(SESSION_COOKIE_NAME),
+            )
+    except AppError as err:
+        # The state is single-use: clear it on failure too.
+        response = error_response(err.code, err.http_status, err.message)
+    _delete_state_cookie(response, settings)
+    return response
+
+
+@router.get("/me", response_model=MeResponse)
+async def me(user: User = Depends(get_current_user)) -> MeResponse:
+    return MeResponse(id=user.id, nickname=user.nickname)
+
+
+@router.post("/logout", status_code=204, response_class=Response)
+async def logout(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    """Revoke the current session and clear the cookie. Idempotent: always 204."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        await revoke_session_token(db, token)
+        await db.commit()
+    response = Response(status_code=204)
+    clear_session_cookie(response, settings)
+    return response
+
+
+class DevLoginRequest(ApiModel):
+    kakao_id: str = Field(min_length=1, max_length=64)
+    nickname: str | None = Field(default=None, max_length=100)
+
+
+@dev_router.post("/login", response_model=MeResponse)
+async def dev_login(
+    body: DevLoginRequest,
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_session),
+) -> MeResponse:
+    """Log in as any kakao_id without Kakao. Only mounted when APP_ENV=dev and
+    DEV_LOGIN_ENABLED=true (see main.create_app); the check below is a second guard."""
+    if not settings.dev_login_active:
+        raise AppError("NOT_FOUND", 404, "Not Found")
+    user = await start_login(
+        db,
+        response,
+        settings,
+        kakao_id=body.kakao_id,
+        nickname=body.nickname,
+        previous_token=request.cookies.get(SESSION_COOKIE_NAME),
+    )
+    return MeResponse(id=user.id, nickname=user.nickname)
