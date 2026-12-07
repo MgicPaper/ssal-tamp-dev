@@ -10,7 +10,7 @@ never touch the data.
 | host port | `127.0.0.1:3306` (this PC only) |
 | data volume | `ssaltamp-mysql-data` (named; survives `down`, removed only by `down -v`) |
 | app database / user | `ssaltamp` / `ssaltamp_app` (privileges on `ssaltamp` only) |
-| server config | `DB/conf/my.cnf` (utf8mb4, UTC, InnoDB, REPEATABLE-READ) |
+| server config | `command:` flags in `DB/docker-compose.yml` (utf8mb4, UTC, InnoDB, REPEATABLE-READ). Not a mounted my.cnf: Windows bind mounts look world-writable and mysqld ignores them. |
 | secrets | `DB/.env` (gitignored), from `DB/.env.example` |
 
 ## First start

@@ -18,12 +18,21 @@ services:
       MYSQL_USER: ${MYSQL_APP_USER:-ssaltamp_app}
       MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD:?set MYSQL_APP_PASSWORD in DB/.env}
       TZ: UTC
+    # Server settings as flags, not a mounted my.cnf: on Windows bind mounts the file shows
+    # up world-writable (0777) and mysqld silently ignores it.
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --default-storage-engine=InnoDB
+      # The app relies on InnoDB row locks (SELECT ... FOR UPDATE) for claims and issuance.
+      - --transaction-isolation=REPEATABLE-READ
+      - --skip-name-resolve
     ports:
       # This PC only. Phones reach the API through nginx, never the database.
       - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
-      - ./conf/my.cnf:/etc/mysql/conf.d/ssaltamp.cnf:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 5s
