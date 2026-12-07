@@ -1,0 +1,37 @@
+# Prod server blocks. Rendered at container start by the nginx image's envsubst step
+# (NGINX_ENVSUBST_FILTER limits it to SERVER_NAME / TLS_*; nginx's own $variables are
+# left alone) into /etc/nginx/conf.d/site.conf.
+#   SERVER_NAME    public host name, e.g. stamp.example.com
+#   TLS_CERT_FILE  full chain, path inside the container (under /etc/nginx/certs)
+#   TLS_KEY_FILE   private key, path inside the container
+
+# Port 80: redirect everything to the canonical HTTPS origin.
+server {
+    listen 8080 default_server;
+    server_name _;
+    location / {
+        return 301 https://${SERVER_NAME}$request_uri;
+    }
+}
+
+# Unknown SNI / no SNI: refuse the handshake instead of serving our certificate.
+server {
+    listen 8443 ssl default_server;
+    http2 on;
+    server_name _;
+    ssl_reject_handshake on;
+}
+
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name ${SERVER_NAME};
+
+    ssl_certificate     ${TLS_CERT_FILE};
+    ssl_certificate_key ${TLS_KEY_FILE};
+    include /etc/nginx/snippets/tls.conf;
+
+    # Strict-Transport-Security is added on every response of this (TLS-only) server via
+    # $hsts_header, see nginx.conf.
+    include /etc/nginx/snippets/app.conf;
+}

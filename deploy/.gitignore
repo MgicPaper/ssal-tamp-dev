@@ -1,0 +1,7 @@
+# Secrets for the compose stack (the root .gitignore already covers .env / .env.*).
+*.env
+!*.env.example
+# TLS material
+certs/
+*.pem
+*.key
