@@ -18,6 +18,12 @@
 // Re-claiming any token this user already consumed is idempotent (200).
 // Store keys: any non-empty key works; "invalid" -> STORE_KEY_INVALID,
 // "short" -> 20 s TTL so expiry can be demoed.
+//
+// Users: data is per user. The Kakao button logs in the seeded "데모 손님"
+// (3 + 7 stamps). Dev login (`POST /api/auth/dev/login`) creates/reuses a user
+// per kakao_id starting from zero. `GET /api/auth/dev/status` answers 200
+// {"dev_login": true}; open any page with `?mock_dev_login=0` to get the 404
+// (dev login hidden). Withdraw deletes the user; logging in again starts at 0.
 
 import {
   ApiError,
@@ -90,17 +96,49 @@ interface MockToken {
 const TOKEN_TTL_SEC = 5 * 60;
 const SHORT_TTL_SEC = 20;
 
-const state = {
-  me: null as Me | null,
-  tokens: new Map<string, MockToken>(), // by id
-  /** Ad-hoc /c/<anything> tokens consumed by the (single) mock user -> store id. */
-  consumedByMe: new Map<string, keyof typeof STORES>([["reclaim", "demo"]]),
-  cards: new Map<string, number>([
-    ["demo", 3],
-    ["bakery", 7],
-  ]),
-  coupons: [] as Coupon[],
-};
+interface MockUser {
+  id: string;
+  nickname: string | null;
+  cards: Map<string, number>;
+  coupons: Coupon[];
+}
+
+const KAKAO_DEMO_ID = "kakao-demo";
+let userSeq = 1;
+
+function newUser(nickname: string | null, cards: [string, number][] = []): MockUser {
+  return { id: `mock-user-${userSeq++}`, nickname, cards: new Map(cards), coupons: [] };
+}
+
+// State is created lazily on first use so that nothing in this module runs (or
+// survives tree-shaking) in a production build where the mock is never called.
+function createState() {
+  return {
+    devLoginEnabled: new URLSearchParams(location.search).get("mock_dev_login") !== "0",
+    /** kakao_id of the logged-in user, or null. */
+    current: null as string | null,
+    users: new Map<string, MockUser>([
+      [
+        KAKAO_DEMO_ID,
+        newUser("데모 손님", [
+          ["demo", 3],
+          ["bakery", 7],
+        ]),
+      ],
+    ]),
+    tokens: new Map<string, MockToken>(), // by id
+    /** Consumed ad-hoc /c/<anything> tokens -> who consumed them and where. */
+    consumed: new Map<string, { userId: string; storeId: keyof typeof STORES }>([
+      ["reclaim", { userId: "mock-user-1", storeId: "demo" }],
+    ]),
+  };
+}
+
+let stateInstance: ReturnType<typeof createState> | null = null;
+function st(): ReturnType<typeof createState> {
+  stateInstance ??= createState();
+  return stateInstance;
+}
 
 function storeRef(id: keyof typeof STORES): StoreRef {
   const s = STORES[id]!;
@@ -108,14 +146,14 @@ function storeRef(id: keyof typeof STORES): StoreRef {
 }
 
 function findIssued(token: string): MockToken | undefined {
-  for (const t of state.tokens.values()) if (t.token === token) return t;
+  for (const t of st().tokens.values()) if (t.token === token) return t;
   return undefined;
 }
 
 function tokenReason(token: string): Exclude<QrPreview["reason"], null> | null {
   if (token === "invalid") return "TOKEN_INVALID";
   if (token === "expired") return "TOKEN_EXPIRED";
-  if (token === "used" || state.consumedByMe.has(token)) return "TOKEN_USED";
+  if (token === "used" || st().consumed.has(token)) return "TOKEN_USED";
   const issued = findIssued(token);
   if (issued) {
     if (issued.claimedAt !== null) return "TOKEN_USED";
@@ -124,9 +162,28 @@ function tokenReason(token: string): Exclude<QrPreview["reason"], null> | null {
   return null;
 }
 
+function currentUser(): MockUser {
+  const { current, users } = st();
+  const u = current === null ? undefined : users.get(current);
+  if (!u) fail("UNAUTHORIZED", "로그인이 필요합니다");
+  return u;
+}
+
 function requireLogin(): Me {
-  if (!state.me) fail("UNAUTHORIZED", "로그인이 필요합니다");
-  return state.me;
+  const u = currentUser();
+  return { id: u.id, nickname: u.nickname };
+}
+
+function loginAs(kakaoId: string, nickname: string | null): Me {
+  let u = st().users.get(kakaoId);
+  if (!u) {
+    u = newUser(nickname);
+    st().users.set(kakaoId, u);
+  } else if (nickname !== null) {
+    u.nickname = nickname;
+  }
+  st().current = kakaoId;
+  return { id: u.id, nickname: u.nickname };
 }
 
 function requireStoreKey(key: string): void {
@@ -134,16 +191,17 @@ function requireStoreKey(key: string): void {
 }
 
 function doClaim(token: string): ClaimResult {
-  requireLogin();
+  const user = currentUser();
   if (token === "badinput") fail("VALIDATION_ERROR");
   if (token === "csrf") fail("CSRF_REJECTED");
 
   // Idempotency: the same user re-claiming a token they consumed gets the
   // current card state, no new stamp, coupon_issued:false.
-  const mine = state.consumedByMe.get(token);
-  if (mine) {
+  const prior = st().consumed.get(token);
+  if (prior && prior.userId === user.id) {
+    const mine = prior.storeId;
     const s = STORES[mine]!;
-    return { store: storeRef(mine), count: state.cards.get(mine) ?? 0, goal: s.goal, coupon_issued: false };
+    return { store: storeRef(mine), count: user.cards.get(mine) ?? 0, goal: s.goal, coupon_issued: false };
   }
 
   const reason = tokenReason(token);
@@ -156,23 +214,23 @@ function doClaim(token: string): ClaimResult {
   const storeId: keyof typeof STORES = issued?.storeId ?? "demo";
   const store = STORES[storeId]!;
   if (issued) issued.claimedAt = Date.now();
-  state.consumedByMe.set(token, storeId);
+  st().consumed.set(token, { userId: user.id, storeId });
 
-  let count = (state.cards.get(storeId) ?? 0) + 1;
+  let count = (user.cards.get(storeId) ?? 0) + 1;
   if (token === "goal") count = store.goal;
   let coupon_issued = false;
   if (count >= store.goal) {
     // Contract: count is the post-reset value when a coupon is issued.
     coupon_issued = true;
     count -= store.goal;
-    state.coupons.unshift({
+    user.coupons.unshift({
       id: randomToken(8),
       store: storeRef(storeId),
       status: "active",
       issued_at: new Date().toISOString(),
     });
   }
-  state.cards.set(storeId, count);
+  user.cards.set(storeId, count);
   return { store: storeRef(storeId), count, goal: store.goal, coupon_issued };
 }
 
@@ -188,7 +246,7 @@ export const mockApi: Api = {
         expiresAt: Date.now() + ttl * 1000,
         claimedAt: null,
       };
-      state.tokens.set(t.id, t);
+      st().tokens.set(t.id, t);
       return {
         id: t.id,
         url: `${location.origin}/c/${t.token}`,
@@ -200,7 +258,7 @@ export const mockApi: Api = {
   getQrTokenState: (storeKey, id, signal) =>
     delay(() => {
       requireStoreKey(storeKey);
-      const t = state.tokens.get(id);
+      const t = st().tokens.get(id);
       if (!t) fail("TOKEN_INVALID");
       const status = t.claimedAt !== null ? "claimed" : Date.now() >= t.expiresAt ? "expired" : "issued";
       return { id, status, claimed_at: t.claimedAt === null ? null : new Date(t.claimedAt).toISOString() };
@@ -210,7 +268,7 @@ export const mockApi: Api = {
 
   logout: () =>
     delay(() => {
-      state.me = null;
+      st().current = null;
     }),
 
   previewQr: (token, signal) =>
@@ -226,8 +284,7 @@ export const mockApi: Api = {
 
   stampCards: (signal) =>
     delay(() => {
-      requireLogin();
-      return [...state.cards.entries()].map(([id, count]) => {
+      return [...currentUser().cards.entries()].map(([id, count]) => {
         const s = STORES[id]!;
         return { store: storeRef(id), count, goal: s.goal, reward_text: s.reward_text };
       });
@@ -235,9 +292,25 @@ export const mockApi: Api = {
 
   coupons: (signal) =>
     delay(() => {
-      requireLogin();
-      return [...state.coupons];
+      return [...currentUser().coupons];
     }, signal),
+
+  withdraw: () =>
+    delay(() => {
+      const u = currentUser();
+      // Contract: cards and coupons are deleted; logging in again creates a new user from zero.
+      for (const [kakaoId, user] of st().users) if (user === u) st().users.delete(kakaoId);
+      st().current = null;
+    }, undefined, 400),
+
+  devLoginStatus: (signal) => delay(() => st().devLoginEnabled, signal, 100),
+
+  devLogin: (kakaoId, nickname) =>
+    delay(() => {
+      if (!st().devLoginEnabled) fail("UNKNOWN", "Not Found");
+      if (!kakaoId || kakaoId.length > 64 || (nickname !== null && nickname.length > 100)) fail("VALIDATION_ERROR");
+      return loginAs(kakaoId, nickname);
+    }),
 
   promotions: (signal) =>
     delay(
@@ -251,12 +324,12 @@ export const mockApi: Api = {
 
 /** Mock-only: stands in for the Kakao OAuth round trip. */
 export function mockLogin(): void {
-  state.me = { id: "mock-user-1", nickname: "데모 손님" };
+  loginAs(KAKAO_DEMO_ID, null);
 }
 
 /** Mock-only: pretend a customer scanned and claimed the given issued token. */
 export function mockSimulateScan(id: string): void {
-  const t = state.tokens.get(id);
+  const t = st().tokens.get(id);
   if (!t || t.claimedAt !== null || Date.now() >= t.expiresAt) return;
   t.claimedAt = Date.now();
 }

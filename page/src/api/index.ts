@@ -32,3 +32,14 @@ export function startKakaoLogin(next: string): "navigating" | "logged-in" {
   window.location.assign(kakaoLoginUrl(next));
   return "navigating";
 }
+
+let devLoginPromise: Promise<boolean> | null = null;
+
+/**
+ * Whether the dev-only login is available. Asked once per page load
+ * (`GET /api/auth/dev/status`); anything but 200 {"dev_login": true} hides it.
+ */
+export function devLoginAvailable(): Promise<boolean> {
+  devLoginPromise ??= api.devLoginStatus().catch(() => false);
+  return devLoginPromise;
+}

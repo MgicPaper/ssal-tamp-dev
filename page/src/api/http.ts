@@ -107,4 +107,16 @@ export const httpApi: Api = {
   stampCards: (signal) => request("/api/me/stamp-cards", { signal }),
   coupons: (signal) => request("/api/me/coupons", { signal }),
   promotions: (signal) => request("/api/public/promotions", { signal }),
+  withdraw: () => request("/api/me/withdraw", { method: "POST", body: { confirm: true } }),
+  devLoginStatus: async (signal) => {
+    try {
+      const res = await request<{ dev_login?: unknown } | null>("/api/auth/dev/status", { signal });
+      return res?.dev_login === true;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") throw e;
+      return false; // 404 (not a dev server) or any failure: hide dev login silently.
+    }
+  },
+  devLogin: (kakaoId, nickname) =>
+    request("/api/auth/dev/login", { method: "POST", body: { kakao_id: kakaoId, nickname } }),
 };

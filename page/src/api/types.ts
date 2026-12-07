@@ -115,4 +115,10 @@ export interface Api {
   stampCards(signal?: AbortSignal): Promise<StampCard[]>;
   coupons(signal?: AbortSignal): Promise<Coupon[]>;
   promotions(signal?: AbortSignal): Promise<Promotion[]>;
+  /** `POST /api/me/withdraw {"confirm": true}` -> 204. Irreversible. */
+  withdraw(): Promise<void>;
+  /** `GET /api/auth/dev/status`: true only for 200 {"dev_login": true}; 404 -> false. */
+  devLoginStatus(signal?: AbortSignal): Promise<boolean>;
+  /** `POST /api/auth/dev/login` (dev only): sets the session cookie like a Kakao login. */
+  devLogin(kakaoId: string, nickname: string | null): Promise<Me>;
 }
