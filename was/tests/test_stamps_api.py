@@ -569,37 +569,61 @@ async def _claim_with_failures(
         return card
 
     monkeypatch.setattr(stamps, "_lock_card", flaky)
+    sleeps: list[float] = []
+
+    async def no_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(stamps, "_sleep", no_sleep)
     async with ctx.sessionmaker() as s:
         try:
             outcome: object = await stamps.claim(s, user, token)
         except Exception as exc:
             outcome = exc
+    # Backoff only between attempts, never after the last failure or a success.
+    assert len(sleeps) == len(calls) - 1
+    assert all(0 < d <= 0.1 for d in sleeps)
     return calls, outcome
 
 
-@pytest.mark.parametrize("code", [1213, 1205])
-async def test_claim_retries_once_on_lock_error(
-    ctx: Ctx, monkeypatch: pytest.MonkeyPatch, code: int
+@pytest.mark.parametrize(
+    "codes", [[1213], [1205], [1213, 1213], [1205, 1213]], ids=["dl", "lw", "dl2", "lw+dl"]
+)
+async def test_claim_retries_lock_errors(
+    ctx: Ctx, monkeypatch: pytest.MonkeyPatch, codes: list[int]
 ) -> None:
     from ssal_tamp.services.stamps import ClaimResult
 
-    calls, outcome = await _claim_with_failures(ctx, monkeypatch, [code])
-    assert len(calls) == 2
+    calls, outcome = await _claim_with_failures(ctx, monkeypatch, codes)
+    assert len(calls) == len(codes) + 1
     assert isinstance(outcome, ClaimResult) and outcome.count == 1
     async with ctx.sessionmaker() as s:
         assert await s.scalar(select(func.count()).select_from(StampLog)) == 1
         assert [c.count for c in (await s.scalars(select(StampCard))).all()] == [1]
 
 
-async def test_claim_lock_error_twice_surfaces(ctx: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_claim_lock_error_on_every_attempt_surfaces(
+    ctx: Ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sqlalchemy.exc import OperationalError
 
-    calls, outcome = await _claim_with_failures(ctx, monkeypatch, [1213, 1213])
-    assert len(calls) == 2  # exactly one retry
+    from ssal_tamp.services.stamps import CLAIM_MAX_ATTEMPTS
+
+    assert CLAIM_MAX_ATTEMPTS == 3
+    calls, outcome = await _claim_with_failures(ctx, monkeypatch, [1213, 1205, 1213, 1213])
+    assert len(calls) == CLAIM_MAX_ATTEMPTS  # bounded: no 4th attempt
     assert isinstance(outcome, OperationalError)
     async with ctx.sessionmaker() as s:
         assert await s.scalar(select(func.count()).select_from(StampCard)) == 0
         assert (await s.scalar(select(QrToken))).used_at is None  # type: ignore[union-attr]
+
+
+def test_backoff_is_small_and_jittered() -> None:
+    from ssal_tamp.services.stamps import _backoff
+
+    first = {_backoff(1) for _ in range(50)}
+    assert all(0.01 <= b <= 0.05 for b in first) and len(first) > 1
+    assert all(0.02 <= _backoff(2) <= 0.1 for _ in range(50))
 
 
 @pytest.mark.parametrize("code", [1062, 2013])
@@ -611,3 +635,68 @@ async def test_claim_other_db_errors_not_retried(
     calls, outcome = await _claim_with_failures(ctx, monkeypatch, [code])
     assert len(calls) == 1
     assert isinstance(outcome, OperationalError)
+
+
+# --- issuance cap race (security review L1) ---------------------------------------------
+
+
+async def test_concurrent_issuance_at_limit_minus_one_single_success(
+    file_ctx: Ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reviewer's interleaving, on real separate connections: every request that gets
+    past its COUNT waits for all the others to also get past theirs before inserting.
+    Without the per-store lock all n would see `limit - 1` and all would succeed; with it
+    only one ever reaches the COUNT before the winner commits."""
+    ctx, n, limit = file_ctx, 4, 3
+    monkeypatch.setattr(get_settings(), "qr_issue_limit_per_hour", limit)
+    _, key = await ctx.make_store()
+    for _ in range(limit - 1):
+        await ctx.issue(key)
+
+    original = qr_tokens.count_recent
+    inside = max_inside = 0
+    all_inside = asyncio.Event()
+
+    async def gated(db, store_id, now):
+        nonlocal inside, max_inside
+        result = await original(db, store_id, now)
+        inside += 1
+        max_inside = max(max_inside, inside)
+        if inside == n:
+            all_inside.set()
+        try:  # hold the COUNT->INSERT window open for the others to join
+            await asyncio.wait_for(all_inside.wait(), timeout=0.3)
+        except TimeoutError:
+            pass
+        finally:
+            inside -= 1
+        return result
+
+    monkeypatch.setattr(qr_tokens, "count_recent", gated)
+    responses = await asyncio.gather(
+        *(
+            ctx.client.post("/api/store/qr-tokens", json={"count": 1}, headers={"X-Store-Key": key})
+            for _ in range(n)
+        )
+    )
+    assert sorted(r.status_code for r in responses) == [201] + [429] * (n - 1)
+    assert {err(r) for r in responses if r.status_code == 429} == {"RATE_LIMITED"}
+    assert max_inside == 1  # the store lock kept COUNT->INSERT exclusive
+    async with ctx.sessionmaker() as s:
+        assert await s.scalar(select(func.count()).select_from(QrToken)) == limit
+
+
+async def test_issuance_lock_uses_for_update_on_mysql() -> None:
+    """On MySQL the per-store lock is a SELECT ... FOR UPDATE on the store row."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy.dialects import mysql
+
+    db = MagicMock()
+    db.get_bind.return_value.dialect.name = "mysql"
+    db.execute = AsyncMock()
+    await qr_tokens.lock_store_for_issuance(db, 7)
+    stmt = db.execute.await_args.args[0]
+    sql = str(stmt.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert sql.endswith("FOR UPDATE")
+    assert "stores.id = 7" in sql
