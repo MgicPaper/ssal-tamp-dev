@@ -1,10 +1,10 @@
 # ssal-tamp
 
-One-time-QR stamp service. `was/` is the FastAPI backend, `web/` the React SPA, `deploy/`
+One-time-QR stamp service. `was/` is the FastAPI backend, `page/` the React SPA, `deploy/`
 the container stack. Design and API contract: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ```
-browser ──► nginx (web image)  ── /          built SPA (fallback to index.html)
+browser ──► nginx (page image)  ── /          built SPA (fallback to index.html)
                                └─ /api/  ──► uvicorn (was image, not published) ──► MySQL
 ```
 
@@ -145,7 +145,7 @@ logged below the configured level, so they never appear.
 ## Development without Docker
 
 See [`was/`](was/) (`uv run ...`, settings in `was/.env.example`) and
-[`web/README.md`](web/README.md) (`npm run dev` proxies `/api` to `localhost:8000`, and
+[`page/README.md`](page/README.md) (`npm run dev` proxies `/api` to `localhost:8000`, and
 `npm run dev:mock` runs without a backend).
 
 ## Layout of `deploy/`

@@ -1,4 +1,4 @@
-# ssal-tamp stack: MySQL + FastAPI (was/) + nginx serving the React SPA (web/).
+# ssal-tamp stack: MySQL + FastAPI (was/) + nginx serving the React SPA (page/).
 # Base file only; always combine it with compose.dev.yml or compose.prod.yml:
 #
 #   cp deploy/.env.example deploy/.env          # then set real passwords
@@ -130,7 +130,7 @@ services:
 
   nginx:
     build:
-      context: ../web
+      context: ../page
     image: ssal-tamp-web:${IMAGE_TAG:-local}
     restart: unless-stopped
     <<: [*logging, *hardening]

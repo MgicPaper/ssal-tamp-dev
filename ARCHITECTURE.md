@@ -255,7 +255,7 @@ ssal-tamp/
 │     ├─ customer/            # router(claim, me/*), stamp_policy_service
 │     ├─ public/              # promotions, qr preview
 │     └─ models/ schemas/     # SQLAlchemy 모델, Pydantic 스키마
-├─ web/                       # React (Vite) — 고객 SPA + /store 데모 페이지
+├─ page/                      # React (Vite) — 고객 SPA + /store 데모 페이지
 └─ deploy/                    # nginx.conf, docker-compose (mysql, was, nginx)
 ```
 

@@ -1,0 +1,43 @@
+# Override: use the existing standalone MySQL container `ssaltamp-sql` instead of the
+# bundled `mysql` service. Add it after the base and dev/prod files:
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml \
+#     -f DB/compose.external-db.yml --env-file deploy/.env up -d --build
+#
+# The app containers reach the host's published 3306 through host.docker.internal.
+# Requires EXT_DB_USER / EXT_DB_PASSWORD (and optionally EXT_DB_NAME, EXT_DB_HOST,
+# EXT_DB_PORT) in deploy/.env. See DB/README.md.
+
+x-ext-db-url: &ext-db-url
+  DATABASE_URL: mysql+aiomysql://${EXT_DB_USER:?set EXT_DB_USER in deploy/.env}:${EXT_DB_PASSWORD:?set EXT_DB_PASSWORD in deploy/.env}@${EXT_DB_HOST:-host.docker.internal}:${EXT_DB_PORT:-3306}/${EXT_DB_NAME:-ssaltamp}?charset=utf8mb4
+
+services:
+  # Keep the bundled MySQL out of `up` (only started with --profile bundled-db).
+  mysql:
+    profiles: ["bundled-db"]
+
+  migrate:
+    environment: *ext-db-url
+    depends_on: !reset {}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      extdb: {}
+
+  cleanup:
+    environment: *ext-db-url
+    depends_on: !reset {}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      extdb: {}
+
+  was:
+    environment: *ext-db-url
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  # `db` is internal (no route out), so migrate/cleanup need an ordinary network to reach
+  # the host. `was` already has one (backend).
+  extdb: {}
