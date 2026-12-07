@@ -507,3 +507,107 @@ async def test_conditional_update_loser_paths(ctx: Ctx) -> None:
         with pytest.raises(AppError) as exc:
             await _consume(s, hash_token(token_of(expired)), other.id, utcnow())
         assert exc.value.code == "TOKEN_EXPIRED"
+
+
+# --- CSRF (real middleware, no bypass) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("origin", [None, "https://evil.example", "null"])
+async def test_claim_without_trusted_origin_is_rejected_and_token_kept(
+    ctx: Ctx, origin: str | None
+) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    _, key = await ctx.make_store()
+    ctx.user = await ctx.make_user()
+    data = await ctx.issue(key)  # /api/store/ is exempt (store key, no cookies)
+    headers = {} if origin is None else {"Origin": origin}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as raw:
+        res = await raw.post("/api/stamps/claim", json={"token": token_of(data)}, headers=headers)
+    assert res.status_code == 403
+    assert err(res) == "CSRF_REJECTED"
+    async with ctx.sessionmaker() as s:
+        tok = await s.get(QrToken, data["id"])
+        assert tok is not None and tok.used_at is None
+        assert await s.scalar(select(func.count()).select_from(StampLog)) == 0
+    # The same token still works from the real SPA origin.
+    assert (await ctx.claim(token_of(data))).status_code == 200
+
+
+# --- MySQL deadlock / lock-wait retry ----------------------------------------------------
+
+
+class _FakeMySQLError(Exception):
+    """Shaped like pymysql's OperationalError: args = (errno, message)."""
+
+
+def _lock_error(code: int):
+    from sqlalchemy.exc import OperationalError
+
+    return OperationalError("UPDATE ...", {}, _FakeMySQLError(code, "simulated"))
+
+
+async def _claim_with_failures(
+    ctx: Ctx, monkeypatch: pytest.MonkeyPatch, codes: list[int]
+) -> tuple[list[int], object]:
+    """Run stamps.claim where the first len(codes) attempts fail with those MySQL errors
+    (raised after the card row was written, i.e. mid-transaction)."""
+    from ssal_tamp.services import stamps
+
+    _, key = await ctx.make_store()
+    user = await ctx.make_user()
+    token = token_of(await ctx.issue(key))
+    failures = list(codes)
+    calls: list[int] = []
+    original = stamps._lock_card
+
+    async def flaky(db, user_id, store_id):
+        card = await original(db, user_id, store_id)
+        calls.append(1)
+        if failures:
+            raise _lock_error(failures.pop(0))
+        return card
+
+    monkeypatch.setattr(stamps, "_lock_card", flaky)
+    async with ctx.sessionmaker() as s:
+        try:
+            outcome: object = await stamps.claim(s, user, token)
+        except Exception as exc:
+            outcome = exc
+    return calls, outcome
+
+
+@pytest.mark.parametrize("code", [1213, 1205])
+async def test_claim_retries_once_on_lock_error(
+    ctx: Ctx, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    from ssal_tamp.services.stamps import ClaimResult
+
+    calls, outcome = await _claim_with_failures(ctx, monkeypatch, [code])
+    assert len(calls) == 2
+    assert isinstance(outcome, ClaimResult) and outcome.count == 1
+    async with ctx.sessionmaker() as s:
+        assert await s.scalar(select(func.count()).select_from(StampLog)) == 1
+        assert [c.count for c in (await s.scalars(select(StampCard))).all()] == [1]
+
+
+async def test_claim_lock_error_twice_surfaces(ctx: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    calls, outcome = await _claim_with_failures(ctx, monkeypatch, [1213, 1213])
+    assert len(calls) == 2  # exactly one retry
+    assert isinstance(outcome, OperationalError)
+    async with ctx.sessionmaker() as s:
+        assert await s.scalar(select(func.count()).select_from(StampCard)) == 0
+        assert (await s.scalar(select(QrToken))).used_at is None  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("code", [1062, 2013])
+async def test_claim_other_db_errors_not_retried(
+    ctx: Ctx, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    calls, outcome = await _claim_with_failures(ctx, monkeypatch, [code])
+    assert len(calls) == 1
+    assert isinstance(outcome, OperationalError)

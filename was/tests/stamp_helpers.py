@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ssal_tamp.auth.deps import get_current_user
+from ssal_tamp.core.config import get_settings
 from ssal_tamp.core.db import get_session
 from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.models import Store, StoreKey, User
@@ -56,6 +57,15 @@ class Ctx:
 TEST_USER_HEADER = "X-Test-User"
 
 
+def browser_origin() -> str:
+    """Origin of the SPA (PUBLIC_BASE_URL), as a real browser would send it."""
+    from ssal_tamp.core.config import normalize_origin
+
+    origin = normalize_origin(get_settings().public_base_url)
+    assert origin is not None
+    return origin
+
+
 def token_of(issued: dict) -> str:
     return issued["url"].rsplit("/c/", 1)[1]
 
@@ -67,7 +77,11 @@ async def make_ctx(
         async with sessionmaker() as s:
             yield s
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    # Like a browser on the SPA: every request carries the trusted Origin (CSRF check).
+    headers = {"Origin": browser_origin()}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers=headers
+    ) as c:
         ctx = Ctx(client=c, sessionmaker=sessionmaker)
 
         def _user(request: Request) -> User:
