@@ -14,15 +14,43 @@ writes an access log with QR tokens and OAuth codes masked.
 
 ## Run locally (dev profile)
 
-Requires Docker with Compose v2.24 or later.
+Requires Docker with Compose v2.24 or later. There are two ways to provide MySQL.
+
+**A. External DB (the separately managed `ssaltamp-mysql` container, see [DB/README.md](DB/README.md)).**
+App rebuilds and `down -v` of the app stack never touch its data.
+
+```sh
+cp DB/.env.example DB/.env                # first time: MYSQL_ROOT_PASSWORD, MYSQL_APP_PASSWORD (URL-safe)
+cp deploy/.env.example deploy/.env        # first time
+docker compose -f DB/docker-compose.yml --env-file DB/.env up -d
+docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f DB/compose.external-db.yml \
+  --env-file deploy/.env --env-file DB/.env up -d --build
+```
+
+For phone testing insert `-f deploy/compose.lan.yml` right after `compose.dev.yml`
+(see "휴대폰으로 테스트하기 (LAN)"):
+
+```sh
+docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f deploy/compose.lan.yml \
+  -f DB/compose.external-db.yml --env-file deploy/.env --env-file DB/.env up -d --build
+```
+
+`DB/.env` comes second, so its values win over `deploy/.env`; `DATABASE_URL` is built from
+`MYSQL_APP_*` in `DB/.env`. `deploy/.env` must still define `MYSQL_PASSWORD` and
+`MYSQL_ROOT_PASSWORD` (any value) because the base file requires them; the bundled `mysql`
+service itself is not started.
+
+**B. Bundled DB (the `mysql` service and `mysql-data` volume of this stack).**
 
 ```sh
 cp deploy/.env.example deploy/.env        # set the two MySQL passwords (URL-safe)
 docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env up -d --build
 ```
 
-Then open <http://localhost:8080>. Startup order: `mysql` (healthy), then `migrate`
-(`alembic upgrade head`, exits), then `was` (healthy), then `nginx`.
+Then open <http://localhost:8080>. Startup order: the database (healthy, bundled variant),
+then `migrate` (`alembic upgrade head`, exits), then `was` (healthy), then `nginx`.
+The commands below use variant B's `-f`/`--env-file` list; with the external DB, use the
+list from variant A instead.
 
 The dev profile sets `APP_ENV=dev`, `DEV_LOGIN_ENABLED=true` and
 `PUBLIC_BASE_URL=http://localhost:8080`, so the demo works without Kakao keys:
@@ -31,8 +59,8 @@ Copy `deploy/was.env.example` to it only to add Kakao keys or other settings.
 Use `localhost`, not `127.0.0.1`: the CSRF check trusts `PUBLIC_BASE_URL`'s origin. To use
 `127.0.0.1`, set `ALLOWED_ORIGINS=http://127.0.0.1:8080` in `deploy/was.env`.
 
-MySQL is also published on `127.0.0.1:3306` in dev, for running `was` or its tests on
-the host (`was/.env.example`).
+With the bundled DB, MySQL is also published on `127.0.0.1:3306` in dev, for running
+`was` or its tests on the host (`was/.env.example`). The external DB is on the same port.
 
 Useful commands (with `C="docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env"`):
 
@@ -64,8 +92,11 @@ STORE_KEY=sk_live_... deploy/smoke-test.sh
 
 The script walks the full flow through nginx with curl: health, security headers, dev login
 cookie, QR issue, preview, claim with cookie and `Origin`, `/api/me/stamp-cards`, access-log
-masking, `nginx -t` and finally the 429 rate limit (which blocks QR previews from your IP
-for about 20 seconds). Seed with `--cooldown-sec 0` to rerun it right away.
+masking, `nginx -t`, the 429 rate limit (which blocks QR previews from your IP for about
+20 seconds) and finally account withdrawal: a fresh dev user claims once, withdraws (`204`),
+its old cookie gets `401` on `/api/auth/me`, and logging in again with the same `kakao_id`
+shows no stamp cards. It finds the containers by compose labels, so it works with either
+DB variant. Seed with `--cooldown-sec 0` to rerun it right away.
 
 ### 휴대폰으로 테스트하기 (LAN)
 
@@ -107,7 +138,8 @@ for about 20 seconds). Seed with `--cooldown-sec 0` to rerun it right away.
    리다이렉트는 LAN 주소로 가므로 PC에서도 `http://<PC IP>:8080`으로 여는 편이 헷갈리지 않습니다.
    이 모드에서는 `deploy/was.env`의 `ALLOWED_ORIGINS`가 무시됩니다. 카카오 로그인까지
    테스트하려면 카카오 콘솔에 `http://<PC IP>:8080/api/auth/kakao/callback`을 Redirect URI로
-   등록해야 합니다(dev 로그인만 쓰면 필요 없음).
+   등록해야 합니다(아래 "Kakao console" 참고). 카카오가 사설 IP의 http Redirect URI를
+   받아 주는지는 콘솔에서 직접 확인해야 하며, 안 되면 dev 로그인으로 테스트하세요.
 
 4. **Windows 방화벽에서 8080 인바운드를 "개인" 프로필에만 허용합니다** (관리자 PowerShell):
 
@@ -135,11 +167,32 @@ for about 20 seconds). Seed with `--cooldown-sec 0` to rerun it right away.
 docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env up -d
 ```
 
+## Kakao console (developers.kakao.com)
+
+Settings the backend needs, per environment. Keys go in `deploy/was.env` (gitignored).
+
+| Console item | Where it goes |
+|---|---|
+| App Keys > REST API key | `KAKAO_REST_API_KEY` |
+| Kakao Login > Security > Client Secret (status "enabled") | `KAKAO_CLIENT_SECRET` |
+| App Keys > **Admin key** (server-side only, never in the SPA) | `KAKAO_ADMIN_KEY`. Used to call the unlink API on withdrawal and to verify the unlink webhook (`Authorization: KakaoAK <admin key>`). Set `KAKAO_WEBHOOK_ADMIN_KEY` only if the webhook uses a different primary admin key |
+| App ID (optional) | `KAKAO_APP_ID`; webhook calls for another app are ignored |
+| Kakao Login > **Redirect URI** | prod: `https://$SERVER_NAME/api/auth/kakao/callback`. dev: `http://localhost:8080/api/auth/kakao/callback`. LAN mode: `http://<LAN IP>:8080/api/auth/kakao/callback` (re-register when the IP changes) |
+| Kakao Login > **Unlink webhook URL** (연결 해제 웹훅) | `https://$SERVER_NAME/api/auth/kakao/unlink-webhook` |
+
+- Whether Kakao accepts a private-IP `http://` Redirect URI for LAN mode must be confirmed
+  in the console. If it does not, test on the phone with dev login instead (LAN mode
+  enables it), which needs no Kakao settings at all.
+- The unlink webhook is called by Kakao's servers, so it only works on a publicly
+  reachable URL (prod). Kakao expects `200` within 3 seconds. nginx gives it its own rate
+  limit (30/s per IP, burst 60), separate from the browser login budget, and masks its
+  query string (`user_id`) in the access log.
+
 ## Production (prod profile)
 
 ```sh
 cp deploy/.env.example deploy/.env        # strong MySQL passwords, SERVER_NAME, TLS_CERT_DIR
-cp deploy/was.env.example deploy/was.env  # SESSION_SECRET (>= 32 chars), KAKAO_REST_API_KEY, KAKAO_CLIENT_SECRET
+cp deploy/was.env.example deploy/was.env  # SESSION_SECRET (>= 32 chars), KAKAO_REST_API_KEY, KAKAO_CLIENT_SECRET, KAKAO_ADMIN_KEY
 docker compose -f deploy/docker-compose.yml -f deploy/compose.prod.yml --env-file deploy/.env up -d --build
 ```
 
@@ -186,7 +239,7 @@ Example host crontab, every 30 minutes:
 |---|---|
 | SPA headers | `Content-Security-Policy: default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Permissions-Policy` (camera, microphone, geolocation, payment... off), COOP/CORP `same-origin` |
 | Caching | `/assets/*` (content-hashed): `max-age=31536000, immutable`. `index.html` and SPA routes: `no-cache`. API: `no-store` (set by the backend) |
-| Rate limits (per IP) | `POST /api/stamps/claim` 20/min, burst 10. `/api/public/qr/` 30/min, burst 10. `/api/auth/` (login, callback, logout, dev login) 20/min, burst 10. `/api/store/` 5/s, burst 20. Rest of `/api/` (and `GET /api/auth/me`, called on every page load) 10/s, burst 40. 64 connections per IP |
+| Rate limits (per IP) | `POST /api/stamps/claim` 20/min, burst 10. `/api/public/qr/` 30/min, burst 10. `/api/auth/` (login, callback, logout, dev login) 20/min, burst 10. `/api/auth/kakao/unlink-webhook` (Kakao's servers) 30/s, burst 60. `/api/store/` 5/s, burst 20. Rest of `/api/` (and `GET /api/auth/me` and `GET /api/auth/dev/status`, called on every page load) 10/s, burst 40. 64 connections per IP |
 | Over the limit | `429` `{"error":{"code":"RATE_LIMITED","message":"..."}}` with `Retry-After: 10` |
 | Bodies / timeouts | 16 KiB max body (`413` JSON envelope). Client header/body timeouts 10 s. Upstream connect 3 s, read 20 s. Requests are never retried upstream. A backend that is down returns a `503 SERVICE_UNAVAILABLE` JSON envelope |
 | Backend trust | uvicorn runs with `--proxy-headers --forwarded-allow-ips=$BACKEND_SUBNET` (the nginx-was network only) and `--no-server-header`. nginx overwrites `X-Forwarded-For` |
@@ -202,6 +255,7 @@ is masked by a `map`:
 | `/api/public/qr/<token>` | `/api/public/qr/[REDACTED]` |
 | `/api/auth/kakao/callback?code=...&state=...` | `/api/auth/kakao/callback?[REDACTED]` |
 | `/api/auth/kakao/login?next=/c/<token>` | `/api/auth/kakao/login?[REDACTED]` |
+| `/api/auth/kakao/unlink-webhook?user_id=...` | `/api/auth/kakao/unlink-webhook?[REDACTED]` |
 
 `Referer` and cookies are never logged. uvicorn's own access log is turned off
 (`--no-access-log`) because it would print the preview path unmasked. Remaining caveat:
