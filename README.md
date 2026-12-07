@@ -67,6 +67,74 @@ cookie, QR issue, preview, claim with cookie and `Origin`, `/api/me/stamp-cards`
 masking, `nginx -t` and finally the 429 rate limit (which blocks QR previews from your IP
 for about 20 seconds). Seed with `--cooldown-sec 0` to rerun it right away.
 
+### 휴대폰으로 테스트하기 (LAN)
+
+기본 dev 모드는 QR에 `http://localhost:8080/c/...`를 넣고 nginx도 `127.0.0.1`에만 열기 때문에
+휴대폰으로 찍으면 접속되지 않습니다. LAN 모드(`deploy/compose.lan.yml`)는 QR 주소를 PC의
+사설 IP(`http://<PC IP>:8080/c/...`)로 바꾸고 nginx를 모든 인터페이스(`0.0.0.0:8080`)에 엽니다.
+
+> **보안 경고:** LAN 모드가 켜져 있는 동안에는 같은 Wi-Fi의 **누구나** 이 앱에 접속할 수 있고,
+> `POST /api/auth/dev/login`(아무 사용자로나 로그인)도 열려 있습니다. 집이나 믿을 수 있는
+> 네트워크에서만 쓰고, 카페·회사 공용 Wi-Fi에서는 쓰지 마세요. 테스트가 끝나면 바로 끄세요(아래 참고).
+
+1. **PC와 휴대폰을 같은 Wi-Fi에 연결합니다.** 공유기의 "클라이언트 격리(AP isolation /
+   무선 격리)"가 켜져 있으면 기기끼리 통신할 수 없으니 꺼야 합니다(게스트 Wi-Fi는 보통 켜져 있음).
+   Windows에서 이 Wi-Fi가 **개인 네트워크**로 설정돼 있어야 합니다
+   (설정 > 네트워크 및 인터넷 > Wi-Fi > 연결된 네트워크 속성 > "개인 네트워크",
+   확인: `Get-NetConnectionProfile`의 `NetworkCategory`가 `Private`).
+
+2. **PC의 LAN IP를 `deploy/.env`에 기록합니다.** 스크립트는 연결된 실제 Wi-Fi/이더넷 어댑터의
+   사설 IPv4만 고르고 vEthernet(WSL/Hyper-V), Docker, VirtualBox, VPN(Cloudflare WARP 등)은
+   건너뜁니다. `-Write`는 `deploy/.env`의 `DEV_LAN_HOST=` 줄만 바꾸거나 추가합니다.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File deploy\lan-ip.ps1 -Write
+   ```
+
+   (Linux/macOS/Git Bash: `deploy/lan-ip.sh --write`.) IP는 DHCP로 바뀔 수 있습니다.
+   다른 Wi-Fi에 붙었거나 재부팅 후 휴대폰에서 접속이 안 되면 스크립트를 다시 실행하고
+   3번 명령을 다시 실행하세요(QR 주소가 새 IP로 바뀜).
+
+3. **LAN override를 dev 뒤에 붙여 실행합니다.**
+
+   ```sh
+   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f deploy/compose.lan.yml --env-file deploy/.env up -d --build
+   ```
+
+   `PUBLIC_BASE_URL`과 `KAKAO_REDIRECT_URI`가 `http://$DEV_LAN_HOST:8080`으로 바뀌고,
+   사설 IP에서도 dev 로그인이 동작하도록 `DEV_LOGIN_ALLOW_PRIVATE_NETWORK=true`가 설정됩니다.
+   PC 브라우저의 `http://localhost:8080`도 계속 동작합니다(`ALLOWED_ORIGINS`). 다만 로그인 후
+   리다이렉트는 LAN 주소로 가므로 PC에서도 `http://<PC IP>:8080`으로 여는 편이 헷갈리지 않습니다.
+   이 모드에서는 `deploy/was.env`의 `ALLOWED_ORIGINS`가 무시됩니다. 카카오 로그인까지
+   테스트하려면 카카오 콘솔에 `http://<PC IP>:8080/api/auth/kakao/callback`을 Redirect URI로
+   등록해야 합니다(dev 로그인만 쓰면 필요 없음).
+
+4. **Windows 방화벽에서 8080 인바운드를 "개인" 프로필에만 허용합니다** (관리자 PowerShell):
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "ssal-tamp dev 8080 (LAN)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -Profile Private
+   ```
+
+   테스트가 끝나면 규칙을 지웁니다:
+
+   ```powershell
+   Remove-NetFirewallRule -DisplayName "ssal-tamp dev 8080 (LAN)"
+   ```
+
+   `DEV_HTTP_PORT`를 바꿨다면 `-LocalPort`도 같은 값으로 바꾸세요.
+
+5. **확인:** 휴대폰 브라우저에서 `http://<PC IP>:8080`을 열고, PC에서 `/store` 페이지로 QR을
+   발급해 휴대폰 카메라로 찍습니다. curl로 전체 흐름을 확인하려면
+   `BASE=http://<PC IP>:8080 STORE_KEY=sk_live_... deploy/smoke-test.sh` (QR 주소가 `BASE`로
+   시작하는지도 검사합니다).
+
+**끄기:** LAN override 없이 다시 실행하면 nginx가 `127.0.0.1`에만 열리고 QR도 `localhost`로
+돌아갑니다. 방화벽 규칙도 지우세요.
+
+```sh
+docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env up -d
+```
+
 ## Production (prod profile)
 
 ```sh
@@ -155,6 +223,8 @@ deploy/
 ├─ docker-compose.yml        base: mysql, migrate (one-shot), was, nginx, cleanup (profile tools)
 ├─ compose.dev.yml           HTTP on 127.0.0.1:8080, dev login, MySQL on 127.0.0.1:3306
 ├─ compose.prod.yml          80 -> 443 redirect, TLS, APP_ENV=prod
+├─ compose.lan.yml           after compose.dev.yml: 0.0.0.0:8080, QR urls on the PC's LAN IP
+├─ lan-ip.ps1 / lan-ip.sh    print the LAN IP, -Write/--write sets DEV_LAN_HOST in .env
 ├─ .env.example              compose variables (copy to .env)
 ├─ was.env.example           backend secrets/settings (copy to was.env)
 ├─ smoke-test.sh             curl end-to-end check of the dev stack
