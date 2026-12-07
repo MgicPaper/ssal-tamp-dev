@@ -700,3 +700,135 @@ async def test_issuance_lock_uses_for_update_on_mysql() -> None:
     sql = str(stmt.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
     assert sql.endswith("FOR UPDATE")
     assert "stores.id = 7" in sql
+
+
+# --- claim vs. account withdrawal ---------------------------------------------------------
+
+
+async def _seed_user_with_card_and_coupon(ctx: Ctx) -> tuple[str, object]:
+    """A user with a stamp card and a coupon at a goal-1 store; returns (store key, user)."""
+    _, key = await ctx.make_store(stamp_goal=1, cooldown_sec=0)
+    user = await ctx.make_user()
+    first = await ctx.claim(token_of(await ctx.issue(key)), as_user=user)
+    assert first.json()["coupon_issued"] is True
+    return key, user
+
+
+async def _user_rows(ctx: Ctx, user_id: str) -> tuple[int, int]:
+    async with ctx.sessionmaker() as s:
+        cards = await s.scalar(
+            select(func.count()).select_from(StampCard).where(StampCard.user_id == user_id)
+        )
+        coupons = await s.scalar(
+            select(func.count()).select_from(Coupon).where(Coupon.user_id == user_id)
+        )
+    return cards or 0, coupons or 0
+
+
+async def _withdraw(ctx: Ctx, user) -> None:
+    from ssal_tamp.auth.withdrawal import withdraw_user
+
+    async with ctx.sessionmaker() as s:
+        assert await withdraw_user(s, user) is not None
+
+
+async def test_withdrawal_between_precheck_and_writes_blocks_claim(
+    file_ctx: Ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Withdrawal commits after the claim's pre-check (claim already authenticated, holds
+    no locks yet). The claim must notice at its user lock: 401, nothing written."""
+    from ssal_tamp.auth.withdrawal import is_tombstone
+    from ssal_tamp.models import User
+
+    ctx = file_ctx
+    key, user = await _seed_user_with_card_and_coupon(ctx)
+    assert await _user_rows(ctx, user.id) == (1, 1)
+    data = await ctx.issue(key)
+
+    original = qr_tokens.load_by_hash
+
+    async def withdraw_mid_claim(db, token_hash):
+        found = await original(db, token_hash)
+        await _withdraw(ctx, user)  # completes and commits right here
+        return found
+
+    monkeypatch.setattr(qr_tokens, "load_by_hash", withdraw_mid_claim)
+    res = await ctx.claim(token_of(data), as_user=user)
+    assert res.status_code == 401
+    assert err(res) == "UNAUTHORIZED"
+
+    assert await _user_rows(ctx, user.id) == (0, 0)  # no orphan card / coupon
+    async with ctx.sessionmaker() as s:
+        tok = await s.get(QrToken, data["id"])
+        assert tok is not None and tok.used_at is None and tok.used_by is None
+        assert await s.scalar(select(func.count()).select_from(StampLog)) == 1  # seed only
+        tomb = await s.get(User, user.id)
+        assert tomb is not None and tomb.deleted_at is not None
+        assert is_tombstone(tomb.kakao_id)
+    # Someone else can still use the untouched token.
+    monkeypatch.setattr(qr_tokens, "load_by_hash", original)
+    other = await ctx.make_user()
+    assert (await ctx.claim(token_of(data), as_user=other)).status_code == 200
+
+
+async def test_withdrawal_waits_for_claim_holding_user_lock(
+    file_ctx: Ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opposite order: the claim already holds the user lock, so withdrawal must wait for
+    it to commit and then deletes the fresh card/coupon too. No orphans either way."""
+    from ssal_tamp.services import stamps
+
+    ctx = file_ctx
+    key, user = await _seed_user_with_card_and_coupon(ctx)
+    data = await ctx.issue(key)
+
+    original = stamps._lock_active_user
+    withdrawal: asyncio.Task | None = None
+    finished_early = False
+
+    async def lock_then_race(db, user_id):
+        nonlocal withdrawal, finished_early
+        await original(db, user_id)
+        withdrawal = asyncio.create_task(_withdraw(ctx, user))
+        done, _ = await asyncio.wait({withdrawal}, timeout=0.3)
+        finished_early = bool(done)
+
+    monkeypatch.setattr(stamps, "_lock_active_user", lock_then_race)
+    res = await ctx.claim(token_of(data), as_user=user)
+    assert res.status_code == 200 and res.json()["coupon_issued"] is True
+    assert withdrawal is not None
+    await asyncio.wait_for(withdrawal, timeout=15)
+    assert not finished_early  # withdrawal was blocked by the claim's user lock
+
+    assert await _user_rows(ctx, user.id) == (0, 0)
+
+
+async def test_claim_by_already_withdrawn_user_is_unauthorized(ctx: Ctx) -> None:
+    """A stale User object (deleted_at set in the DB) cannot claim, even as a replay."""
+    _, key = await ctx.make_store(cooldown_sec=0)
+    user = await ctx.make_user()
+    data = await ctx.issue(key)
+    assert (await ctx.claim(token_of(data), as_user=user)).status_code == 200
+    await _withdraw(ctx, user)
+    for token in (token_of(data), token_of(await ctx.issue(key))):
+        res = await ctx.claim(token, as_user=user)
+        assert res.status_code == 401
+    assert await _user_rows(ctx, user.id) == (0, 0)
+
+
+async def test_user_lock_is_shared_lock_on_mysql() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy.dialects import mysql
+
+    from ssal_tamp.services.stamps import _lock_active_user
+
+    db = MagicMock()
+    db.get_bind.return_value.dialect.name = "mysql"
+    result = MagicMock()
+    result.first.return_value = MagicMock(deleted_at=None)
+    db.execute = AsyncMock(return_value=result)
+    await _lock_active_user(db, "u1")
+    stmt = db.execute.await_args.args[0]
+    sql = str(stmt.compile(dialect=mysql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "FROM users" in sql and sql.endswith("LOCK IN SHARE MODE")
