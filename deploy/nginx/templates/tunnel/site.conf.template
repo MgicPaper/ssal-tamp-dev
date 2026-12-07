@@ -1,0 +1,21 @@
+# Tunnel mode (compose.tunnel.yml): plain HTTP on 8080, reachable ONLY from the cloudflared
+# container over the backend network (nginx is not published on the host). TLS ends at
+# Cloudflare. Rendered by the nginx image's envsubst step (NGINX_ENVSUBST_FILTER limits it
+# to BACKEND_SUBNET) into /etc/nginx/conf.d/site.conf.
+#
+# No HSTS here: $https is empty on this plain-HTTP listener, so the $hsts_header map yields
+# nothing. That is deliberate: a trycloudflare.com host or a personal test domain should
+# not be pinned by a dev stack.
+server {
+    listen 8080 default_server;
+    server_name _;
+
+    # Real client IP: trust CF-Connecting-IP only when the TCP peer is on the backend
+    # network, i.e. cloudflared (nginx's only other neighbour there is was, which never
+    # calls nginx). Per-IP rate limits and the access log then use the visitor's IP.
+    set_real_ip_from ${BACKEND_SUBNET};
+    real_ip_header CF-Connecting-IP;
+    real_ip_recursive off;
+
+    include /etc/nginx/snippets/app.conf;
+}

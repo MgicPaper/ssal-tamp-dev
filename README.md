@@ -167,6 +167,99 @@ DB variant. Seed with `--cooldown-sec 0` to rerun it right away.
 docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env up -d
 ```
 
+### 외부 https로 테스트하기 (Cloudflare Tunnel)
+
+`deploy/compose.tunnel.yml`은 로컬 스택을 Cloudflare Tunnel로 **공개 https 주소**에 연결합니다.
+휴대폰이 어느 네트워크에 있어도 접속되고(방화벽 설정 불필요), 카카오 Redirect URI를 평범한 https
+주소로 등록할 수 있고, https 전용인 카카오 연결 해제 웹훅도 시험할 수 있으며, 운영과 같은
+https 쿠키 동작(`Secure`, `__Host-` 접두사)을 미리 확인할 수 있습니다.
+
+> **보안 경고:** 터널이 켜져 있는 동안 이 스택은 **인터넷 전체에서 접속 가능**합니다.
+> 그래서 이 모드에서는 백엔드가 `APP_ENV=prod`로 돌아갑니다: `/api/docs`, dev 로그인,
+> dev용 CSRF origin이 모두 꺼지고, 로그인은 **카카오 로그인만** 됩니다. nginx는 호스트 포트에
+> 전혀 열리지 않고 cloudflared 컨테이너만 접근합니다. 테스트가 끝나면 바로 끄세요(아래 "끄기").
+
+구성:
+- `cloudflared` 서비스(`cloudflare/cloudflared:2026.11.2`)가 backend 네트워크로 `http://nginx:8080`에 전달합니다.
+  TLS는 Cloudflare에서 끝나므로 nginx는 http이고 **HSTS를 보내지 않습니다**(trycloudflare.com이나
+  개인 도메인을 개발 스택이 고정하지 않도록 의도한 설계. HSTS는 운영 TLS 서버 블록에서만).
+- nginx는 이 모드에서만 `CF-Connecting-IP`를 신뢰하는데, TCP 상대가 backend 서브넷(=cloudflared)일
+  때뿐입니다(`deploy/nginx/templates/tunnel/`). 그래서 IP별 rate limit과 액세스 로그가 실제
+  방문자 IP 기준으로 동작합니다. 다른 모드에서는 이 설정이 꺼져 있습니다.
+- prod 설정이라 `deploy/was.env`에 `KAKAO_REST_API_KEY`, `KAKAO_CLIENT_SECRET`이 있어야 하고
+  `SESSION_SECRET`(32자 이상)이 필요합니다. 없으면 스크립트가 CSPRNG로 만들어 그 줄만 씁니다(값은 출력하지 않음).
+  웹훅까지 시험하려면 `KAKAO_ADMIN_KEY`도 필요합니다.
+- `compose.lan.yml`과 함께 쓰지 마세요.
+
+#### A. Quick tunnel (기본, Cloudflare 계정 불필요)
+
+주소(`https://<임의 단어>.trycloudflare.com`)가 **cloudflared를 새로 띄울 때마다 바뀝니다.**
+스크립트가 cloudflared를 먼저 띄우고 로그에서 주소를 읽어 `deploy/.env`의 `DEV_TUNNEL_URL=` 줄만
+바꾼 뒤 나머지 스택을 올립니다(`PUBLIC_BASE_URL`, `KAKAO_REDIRECT_URI`가 그 주소로 설정됨).
+끝나면 카카오 콘솔에 등록할 Redirect URI와 웹훅 URL, 끄는 명령을 출력합니다.
+
+```powershell
+# 외부 DB(ssaltamp-mysql) 사용 시 -ExternalDb, 번들 MySQL이면 빼세요
+powershell -ExecutionPolicy Bypass -File deploy\tunnel-up.ps1 -ExternalDb
+```
+
+(Linux/macOS/Git Bash: `deploy/tunnel-up.sh --external-db`.) 이미 cloudflared가 떠 있으면 같은
+주소를 재사용합니다. 새 주소가 필요하면 `-NewUrl` / `--new-url`. 새 주소는 DNS 반영에 1분 정도
+걸릴 수 있어 스크립트가 `/api/health` 응답을 기다립니다.
+
+데모 매장 생성(이 모드의 파일 목록으로):
+
+```sh
+docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f DB/compose.external-db.yml \
+  -f deploy/compose.tunnel.yml --env-file deploy/.env --env-file DB/.env \
+  exec was python -m ssal_tamp.scripts.seed --goal 3 --cooldown-sec 0
+```
+
+확인: `BASE=https://<tunnel> STORE_KEY=sk_live_... deploy/smoke-test.sh`. 이 모드에는 dev 로그인이
+없으므로(`GET /api/auth/dev/status`가 404) 로그인·적립·탈퇴 단계는 건너뛰고, health, 보안 헤더(HSTS
+없음), dev 로그인 404, QR 발급(주소가 `BASE`로 시작), 미리보기, 로그 마스킹, 429 JSON을 검사합니다.
+
+#### B. Named tunnel (고정 주소, 본인 Cloudflare 계정과 도메인 필요)
+
+1. Cloudflare 대시보드 > Zero Trust > Networks > Tunnels > Create a tunnel (Cloudflared)에서
+   터널을 만들고 **토큰**을 복사합니다.
+2. 그 터널의 Public Hostname에 예: `stamp-dev.example.com` → Service `HTTP`, URL `nginx:8080`을 추가합니다.
+3. `deploy/.env`에 직접 씁니다(스크립트 불필요):
+   ```
+   TUNNEL_TOKEN=<토큰>
+   DEV_TUNNEL_URL=https://stamp-dev.example.com
+   ```
+4. 실행 (`compose.tunnel-named.yml`을 `compose.tunnel.yml` 뒤에):
+   ```sh
+   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f DB/compose.external-db.yml \
+     -f deploy/compose.tunnel.yml -f deploy/compose.tunnel-named.yml \
+     --env-file deploy/.env --env-file DB/.env up -d --build
+   ```
+
+주소가 고정이라 카카오 콘솔 등록을 한 번만 하면 됩니다. `TUNNEL_TOKEN`은 비밀값이니 공유하지 마세요.
+
+#### 카카오 콘솔 (터널 모드)
+
+- Kakao Login > Redirect URI: `https://<tunnel>/api/auth/kakao/callback`. LAN 주소와 **함께**
+  등록할 수 있습니다(카카오 한도 최대 10개). Quick tunnel은 주소가 바뀔 때마다 새로 등록해야 하니,
+  쓰지 않는 옛 주소는 지워 한도를 넘지 않게 하세요.
+- 연결 해제 웹훅 URL: `https://<tunnel>/api/auth/kakao/unlink-webhook`. `deploy/was.env`에
+  `KAKAO_ADMIN_KEY`가 있어야 합니다(없으면 웹훅이 401을 반환).
+
+#### 끄기
+
+스크립트가 마지막에 출력한 명령, 또는 같은 파일 목록으로 `down`을 실행합니다(DB 데이터는 유지):
+
+```sh
+docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f DB/compose.external-db.yml \
+  -f deploy/compose.tunnel.yml --env-file deploy/.env --env-file DB/.env down
+```
+
+공개 주소만 바로 끊으려면 `... stop cloudflared`. 그 뒤 평소 dev/LAN 명령으로 다시 올리면 됩니다.
+`down` 없이 dev/LAN으로 바로 전환하면 cloudflared가 남을 수 있으므로 그때는 `up`에
+`--remove-orphans`를 붙이세요. 남은 cloudflared가 있더라도 dev/LAN의 nginx는 Cloudflare를 거친 요청
+(`CF-Connecting-IP` 헤더)을 403으로 거부해, dev 로그인이 인터넷에 노출되지 않습니다.
+
 ## Kakao console (developers.kakao.com)
 
 Settings the backend needs, per environment. Keys go in `deploy/was.env` (gitignored).
@@ -177,14 +270,14 @@ Settings the backend needs, per environment. Keys go in `deploy/was.env` (gitign
 | Kakao Login > Security > Client Secret (status "enabled") | `KAKAO_CLIENT_SECRET` |
 | App Keys > **Admin key** (server-side only, never in the SPA) | `KAKAO_ADMIN_KEY`. Used to call the unlink API on withdrawal and to verify the unlink webhook (`Authorization: KakaoAK <admin key>`). Set `KAKAO_WEBHOOK_ADMIN_KEY` only if the webhook uses a different primary admin key |
 | App ID (optional) | `KAKAO_APP_ID`; webhook calls for another app are ignored |
-| Kakao Login > **Redirect URI** | prod: `https://$SERVER_NAME/api/auth/kakao/callback`. dev: `http://localhost:8080/api/auth/kakao/callback`. LAN mode: `http://<LAN IP>:8080/api/auth/kakao/callback` (re-register when the IP changes) |
-| Kakao Login > **Unlink webhook URL** (연결 해제 웹훅) | `https://$SERVER_NAME/api/auth/kakao/unlink-webhook` |
+| Kakao Login > **Redirect URI** | prod: `https://$SERVER_NAME/api/auth/kakao/callback`. dev: `http://localhost:8080/api/auth/kakao/callback`. LAN mode: `http://<LAN IP>:8080/api/auth/kakao/callback` (re-register when the IP changes). Tunnel mode: `https://<tunnel>/api/auth/kakao/callback`. Up to 10 URIs can be registered side by side |
+| Kakao Login > **Unlink webhook URL** (연결 해제 웹훅) | `https://$SERVER_NAME/api/auth/kakao/unlink-webhook`, or `https://<tunnel>/api/auth/kakao/unlink-webhook` to test it locally through the tunnel |
 
 - Whether Kakao accepts a private-IP `http://` Redirect URI for LAN mode must be confirmed
   in the console. If it does not, test on the phone with dev login instead (LAN mode
   enables it), which needs no Kakao settings at all.
 - The unlink webhook is called by Kakao's servers, so it only works on a publicly
-  reachable URL (prod). Kakao expects `200` within 3 seconds. nginx gives it its own rate
+  reachable https URL (prod, or tunnel mode locally). Kakao expects `200` within 3 seconds. nginx gives it its own rate
   limit (30/s per IP, burst 60), separate from the browser login budget, and masks its
   query string (`user_id`) in the access log.
 
@@ -279,13 +372,17 @@ deploy/
 ├─ compose.prod.yml          80 -> 443 redirect, TLS, APP_ENV=prod
 ├─ compose.lan.yml           after compose.dev.yml: 0.0.0.0:8080, QR urls on the PC's LAN IP
 ├─ lan-ip.ps1 / lan-ip.sh    print the LAN IP, -Write/--write sets DEV_LAN_HOST in .env
+├─ compose.tunnel.yml        after compose.dev.yml: cloudflared quick tunnel, APP_ENV=prod, nginx unpublished
+├─ compose.tunnel-named.yml  after compose.tunnel.yml: named tunnel via TUNNEL_TOKEN
+├─ tunnel-up.ps1 / .sh       start quick tunnel, write DEV_TUNNEL_URL, bring the stack up
 ├─ .env.example              compose variables (copy to .env)
 ├─ was.env.example           backend secrets/settings (copy to was.env)
-├─ smoke-test.sh             curl end-to-end check of the dev stack
+├─ smoke-test.sh             curl end-to-end check (dev, LAN or tunnel BASE)
 └─ nginx/
    ├─ nginx.conf             log masking, rate-limit zones, HSTS map, upstream
-   ├─ sites/dev.conf         dev server block
+   ├─ sites/dev.conf         dev/LAN server block (refuses requests that came via Cloudflare)
    ├─ templates/prod/        prod server blocks (envsubst: SERVER_NAME, TLS_*)
+   ├─ templates/tunnel/      tunnel server block, trusts CF-Connecting-IP from BACKEND_SUBNET
    └─ snippets/              app.conf (locations), spa-headers.conf, proxy-api.conf,
                              tls.conf, realip-cloudflare.conf (off by default)
 ```

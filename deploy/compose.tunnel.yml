@@ -1,0 +1,66 @@
+# Tunnel mode: expose the local stack on a public https URL through Cloudflare Tunnel.
+# Layer it on base + compose.dev.yml (+ DB/compose.external-db.yml). Do NOT combine it with
+# compose.lan.yml. Normally started by deploy/tunnel-up.ps1 / tunnel-up.sh (quick tunnel):
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f deploy/compose.tunnel.yml \
+#     --env-file deploy/.env up -d --build
+#
+# Named tunnel (stable hostname): add -f deploy/compose.tunnel-named.yml after this file.
+#
+# SECURITY: while cloudflared runs, the stack is reachable from the whole internet. This
+# override therefore runs the backend as APP_ENV=prod (no /api/docs, no dev login, no dev
+# CSRF origins, Secure/__Host- cookies), and nginx is not published on the host at all.
+# Stop it with `docker compose <same -f/--env-file list> down` (see README).
+
+x-tunnel-env: &tunnel-env
+  APP_ENV: prod
+  PUBLIC_BASE_URL: ${DEV_TUNNEL_URL:?set DEV_TUNNEL_URL in deploy/.env (deploy/tunnel-up.ps1 does it)}
+  DEV_LOGIN_ENABLED: "false"
+  DEV_LOGIN_ALLOW_PRIVATE_NETWORK: "false"
+  # prod rejects non-https entries; an http ALLOWED_ORIGINS from was.env (LAN/dev) would
+  # stop the app from starting, and nothing else needs to be trusted here.
+  ALLOWED_ORIGINS: ""
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    restart: unless-stopped
+    # Quick tunnel: no account; a random https://<words>.trycloudflare.com URL per start.
+    command: ["tunnel", "--no-autoupdate", "--url", "http://nginx:8080"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    networks:
+      backend: {}
+
+  migrate:
+    environment:
+      <<: *tunnel-env
+
+  cleanup:
+    environment:
+      <<: *tunnel-env
+
+  was:
+    environment:
+      <<: *tunnel-env
+      KAKAO_REDIRECT_URI: ${DEV_TUNNEL_URL:?set DEV_TUNNEL_URL in deploy/.env}/api/auth/kakao/callback
+
+  nginx:
+    # Only cloudflared (same backend network) reaches nginx; nothing is published.
+    ports: !reset []
+    environment:
+      BACKEND_SUBNET: ${BACKEND_SUBNET:-172.30.80.0/24}
+      NGINX_ENVSUBST_FILTER: ^BACKEND_SUBNET$$
+    # Replaces compose.dev.yml's dev.conf mount with the tunnel site template.
+    volumes: !override
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ./nginx/templates/tunnel:/etc/nginx/templates:ro
