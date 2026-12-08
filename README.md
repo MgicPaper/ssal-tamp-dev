@@ -84,6 +84,34 @@ This prints the store's `public_id` and a store key `sk_live_...`. The key is sh
 into <http://localhost:8080/store> to issue QR codes, then open the QR URL (or scan it on a
 phone on the same network) to claim a stamp.
 
+### Register a store owner (`/admin`)
+
+Owners manage their store at `/admin` (store keys, manual QR issuance with a reason, issuance
+history, stats) through `/api/admin/*`. There is no self sign-up: the operator links an
+owner to a store with a script. The backend is adding `ssal_tamp.scripts.add_owner` now, so
+it may not exist on an older build yet.
+
+1. The owner logs in once with Kakao (any mode with real Kakao keys, e.g. tunnel mode), opens
+   `/admin` and copies their user id shown there.
+2. The operator links that id to a store. Use the same `-f`/`--env-file` list as the running
+   stack (variant A/B, LAN or tunnel):
+
+   ```sh
+   # existing store (public_id is printed by the seed step and shown in /admin)
+   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env \
+     exec was python -m ssal_tamp.scripts.add_owner --store <public_id> --user <id>
+
+   # or create a new store owned by that user
+   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml --env-file deploy/.env \
+     exec was python -m ssal_tamp.scripts.add_owner --create-store "<name>" --goal 10 --user <id>
+   ```
+
+3. The owner reloads `/admin` and sees the store. Store devices still issue QRs with their
+   key (`POST /api/store/qr-tokens?state=auto`, or `?state=manual` with a `reason`).
+
+nginx puts `/api/admin/` in the moderate API limit (10/s per IP, burst 40), never in the
+strict login or store-device limits, with the usual 16 KiB body cap.
+
 ### Smoke test
 
 ```sh

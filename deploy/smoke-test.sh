@@ -41,12 +41,13 @@ step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 skip() { printf '\n== SKIP: %s\n' "$*"; }
 
-# Issue a QR with the store key; sets $url and $token.
+# Issue a QR with the store key (`?state=auto`, ARCHITECTURE.md 3-1); sets $url and $token.
 issue_qr() {
   local issued
   issued="$(curl -fsS -H "X-Store-Key: $STORE_KEY" -H 'Content-Type: application/json' \
-    -d '{"type":"accumulate","count":1}' "$BASE/api/store/qr-tokens")"
+    -d '{"type":"accumulate","count":1}' "$BASE/api/store/qr-tokens?state=auto")"
   echo "$issued"
+  grep -q '"state":"auto"' <<<"$issued" || fail "auto issuance response lacks \"state\":\"auto\""
   url="$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' <<<"$issued")"
   token="${url##*/c/}"
   [[ -n "$token" && "$token" != "$url" ]] || fail "could not parse token from $url"
@@ -100,6 +101,21 @@ issue_qr
 # tunnel BASE this proves the override is active and a phone can open it.
 [[ "$url" == "$BASE/c/"* ]] || fail "QR url $url does not start with $BASE/c/ (PUBLIC_BASE_URL mismatch)"
 echo "ok: QR url starts with $BASE/c/"
+
+step "manual QR issuance with a reason (?state=manual)"
+manual="$(curl -fsS -H "X-Store-Key: $STORE_KEY" -H 'Content-Type: application/json' \
+  -d '{"type":"accumulate","count":1,"reason":"smoke test: card terminal offline"}' \
+  "$BASE/api/store/qr-tokens?state=manual" | sed -E 's#/c/[A-Za-z0-9_-]+#/c/<token>#')"
+echo "$manual"
+grep -q '"state":"manual"' <<<"$manual" || fail "manual issuance response lacks \"state\":\"manual\""
+
+step "manual issuance without a reason -> 422 VALIDATION_ERROR"
+resp="$(curl -sS -w '\n%{http_code}' -H "X-Store-Key: $STORE_KEY" -H 'Content-Type: application/json' \
+  -d '{"type":"accumulate","count":1}' "$BASE/api/store/qr-tokens?state=manual")"
+code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
+echo "$code $body"
+[[ "$code" == 422 ]] || fail "manual without reason returned $code, expected 422"
+grep -q '"code":"VALIDATION_ERROR"' <<<"$body" || fail "manual without reason: not a VALIDATION_ERROR envelope"
 
 step "SPA fallback for /c/<token>"
 curl -fsS -o /dev/null -w '%{http_code} %{content_type}\n' "$BASE/c/$token"
