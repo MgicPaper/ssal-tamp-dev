@@ -13,6 +13,8 @@
 | 개발 DB (`DB/`, MySQL 8.4) | ✅ `ssaltamp-mysql` 운영 중 | 마이그레이션 up/down/up + `alembic check` |
 | 실기기 테스트 | ✅ 휴대폰 → 카카오 로그인 → 자동 적립 성공 | 2026-12-08 |
 | 보안 검토 | ✅ critical/high 0건, 발견 항목 모두 반영 | 별도 리뷰 + PoC 26개 |
+| Railway 호스팅 | ✅ https://web-production-b7d5e617.up.railway.app (싱가포르) | 공개 점검: health, SPA, CSRF, 보안 헤더, rate limit, 실제 IP, prod에서 docs·dev 로그인 404, cleanup 크론 1회 실행 |
+| API 문서 | ✅ `API.md` + Swagger 설명(dev `/api/docs`) | 모든 API·필드 설명 |
 
 ## 완료된 기능
 
@@ -42,11 +44,14 @@
 | LAN | 같은 Wi-Fi 휴대폰 테스트 | `deploy/lan-ip.ps1 -Write`, 방화벽 8080(Private) 필요, 카카오 LAN IP Redirect URI 동작 확인 |
 | tunnel | 외부 https (Cloudflare quick tunnel) | prod 설정으로 동작, 실행마다 주소 변경 → 카카오 Redirect URI 재등록 |
 | prod | 실서비스 | TLS, HSTS, 실제 도메인 필요 |
+| Railway | 호스팅 (prod 설정) | mysql·was·web·cleanup 4개 서비스, `main` 푸시 시 자동 배포. README "Railway" 참고 |
 
 명령은 README의 각 섹션 참고. 현재 PC에서는 **LAN 모드 + `DB/compose.external-db.yml`** 로 실행 중.
 
 ## 사용자 측 남은 설정
 
+- [ ] 카카오 콘솔에 Railway 주소 등록: Redirect URI `https://web-production-b7d5e617.up.railway.app/api/auth/kakao/callback`, 플랫폼 > Web 사이트 도메인 `https://web-production-b7d5e617.up.railway.app`
+- [ ] Railway에 점주 등록하려면 SSH 키 1회 등록(`ssh-keygen -t ed25519` → `railway ssh keys add`) 후 `add_owner` 실행 (Railway DB는 비어 있음, 매장 0개)
 - [ ] 카카오 콘솔 **동의항목 > 닉네임** 설정 (현재 카카오 가입자의 닉네임이 비어 있음, 설정 후 탈퇴·재로그인해야 반영)
 - [ ] `KAKAO_ADMIN_KEY` (탈퇴 시 카카오 연결 끊기, 웹훅 검증) — 없으면 연결 끊기만 건너뜀
 - [ ] 웹훅 URL 등록 (공개 https 도메인 확보 후)
@@ -62,6 +67,7 @@
 - `add_owner`와 탈퇴가 정확히 동시에 실행되면 tombstone 유저에 멤버십이 남을 수 있음(로그인 불가라 무해, 운영자 스크립트라 실발생 가능성 낮음)
 - 카카오 연결 끊기 실패 시 재시도 큐 없음(로그만 남김)
 - 쿠폰 삭제(탈퇴)로 통계 `coupons_issued`가 줄어듦(허용)
+- Railway: HSTS 미적용(TLS는 Railway 엣지에서 종료), DB 백업은 Railway 볼륨에만 있음(별도 백업 없음), 기기 키 접두사 `sk_live_`가 Stripe 키 형식과 같아 GitHub 등 비밀값 스캐너에 오탐될 수 있음
 
 ## 다음 후보
 
@@ -82,3 +88,4 @@
 | 2026-12-08 | 본인 적립은 막지 않고 발급 기록으로 감사. QR 발급에 `state=auto|manual`, manual은 사유 필수 |
 | 2026-12-08 | 개발 DB를 `DB/docker-compose.yml`의 `ssaltamp-mysql`(8.4, 127.0.0.1)로 교체, 이전 컨테이너는 `DB/backup/`에 덤프 후 삭제 |
 | 2026-12-08 | 미사용 QR 토큰 90일 보관 |
+| 2026-12-08 | Railway 호스팅: 싱가포르 리전, DB는 `mysql:8.4` 이미지 + 볼륨(비밀번호는 Railway 생성), was는 비공개·web만 공개 |
