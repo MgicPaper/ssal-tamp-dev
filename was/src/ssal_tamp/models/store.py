@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import CHAR, ForeignKey, String, Text
+from sqlalchemy import CHAR, CheckConstraint, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ssal_tamp.models.base import (
@@ -11,6 +11,9 @@ from ssal_tamp.models.base import (
     new_public_id,
     utcnow,
 )
+
+ROLE_OWNER = "owner"
+ROLE_STAFF = "staff"
 
 
 class Store(Base):
@@ -37,4 +40,20 @@ class StoreKey(Base):
     key_hash: Mapped[str] = mapped_column(CHAR(HASH_LEN), unique=True)
     label: Mapped[str | None] = mapped_column(String(100))
     revoked_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    # Refreshed on successful key auth, at most once a minute (services/store_keys.py).
+    last_used_at: Mapped[datetime | None]
+
+
+class StoreMember(Base):
+    __tablename__ = "store_members"
+    __table_args__ = (CheckConstraint("role IN ('owner', 'staff')", name="role"),)
+
+    user_id: Mapped[str] = mapped_column(
+        String(PUBLIC_ID_LEN), ForeignKey("users.id"), primary_key=True, autoincrement=False
+    )
+    store_id: Mapped[int] = mapped_column(
+        BigIntPK, ForeignKey("stores.id"), primary_key=True, autoincrement=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)

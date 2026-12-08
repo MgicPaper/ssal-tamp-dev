@@ -40,9 +40,13 @@ async def test_store_key_missing_wrong_revoked_are_identical(ctx: Ctx) -> None:
             update(StoreKey).where(StoreKey.store_id == store.id).values(revoked_at=utcnow())
         )
     responses = [
-        await ctx.client.post("/api/store/qr-tokens", json=body),
-        await ctx.client.post("/api/store/qr-tokens", json=body, headers={"X-Store-Key": "nope"}),
-        await ctx.client.post("/api/store/qr-tokens", json=body, headers={"X-Store-Key": key}),
+        await ctx.client.post("/api/store/qr-tokens?state=auto", json=body),
+        await ctx.client.post(
+            "/api/store/qr-tokens?state=auto", json=body, headers={"X-Store-Key": "nope"}
+        ),
+        await ctx.client.post(
+            "/api/store/qr-tokens?state=auto", json=body, headers={"X-Store-Key": key}
+        ),
     ]
     for res in responses:
         assert res.status_code == 401
@@ -59,7 +63,7 @@ async def test_issue_token_stores_only_hash(ctx: Ctx) -> None:
     _, key = await ctx.make_store()
     data = await ctx.issue(key)
     settings = get_settings()
-    assert set(data) == {"id", "url", "expires_at", "ttl_seconds"}
+    assert set(data) == {"id", "url", "expires_at", "ttl_seconds", "state"}
     assert data["ttl_seconds"] == settings.qr_token_ttl_seconds
     assert data["url"].startswith(f"{settings.public_base_url}/c/")
     token = token_of(data)
@@ -76,7 +80,7 @@ async def test_issue_token_stores_only_hash(ctx: Ctx) -> None:
 async def test_issue_count_other_than_one_rejected(ctx: Ctx, count: int) -> None:
     _, key = await ctx.make_store()
     res = await ctx.client.post(
-        "/api/store/qr-tokens",
+        "/api/store/qr-tokens?state=auto",
         json={"type": "accumulate", "count": count},
         headers={"X-Store-Key": key},
     )
@@ -91,7 +95,7 @@ async def test_issue_cap_per_store(ctx: Ctx, monkeypatch: pytest.MonkeyPatch) ->
     await ctx.issue(key)
     await ctx.issue(key)
     res = await ctx.client.post(
-        "/api/store/qr-tokens", json={"count": 1}, headers={"X-Store-Key": key}
+        "/api/store/qr-tokens?state=auto", json={"count": 1}, headers={"X-Store-Key": key}
     )
     assert res.status_code == 429
     assert err(res) == "RATE_LIMITED"
@@ -675,7 +679,9 @@ async def test_concurrent_issuance_at_limit_minus_one_single_success(
     monkeypatch.setattr(qr_tokens, "count_recent", gated)
     responses = await asyncio.gather(
         *(
-            ctx.client.post("/api/store/qr-tokens", json={"count": 1}, headers={"X-Store-Key": key})
+            ctx.client.post(
+                "/api/store/qr-tokens?state=auto", json={"count": 1}, headers={"X-Store-Key": key}
+            )
             for _ in range(n)
         )
     )

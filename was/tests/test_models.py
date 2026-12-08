@@ -27,6 +27,7 @@ EXPECTED_TABLES = {
     "stamp_logs",
     "coupons",
     "sessions",
+    "store_members",
 }
 
 
@@ -64,6 +65,8 @@ async def _make_world(s: AsyncSession) -> tuple[User, Store, QrToken]:
         token_hash=hash_token(generate_token()),
         store_id=store.id,
         expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        state="manual",
+        issued_by_user_id=user.id,
     )
     s.add(token)
     await s.flush()
@@ -100,7 +103,7 @@ async def test_stamp_log_qr_token_unique(sessionmaker: async_sessionmaker[AsyncS
 async def test_token_hash_unique(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     async with sessionmaker() as s, s.begin():
         _, store, token = await _make_world(s)
-        dup_hash, store_id = token.token_hash, store.id
+        dup_hash, store_id, user_id = token.token_hash, store.id, token.issued_by_user_id
 
     with pytest.raises(IntegrityError):
         async with sessionmaker() as s, s.begin():
@@ -109,6 +112,8 @@ async def test_token_hash_unique(sessionmaker: async_sessionmaker[AsyncSession])
                     token_hash=dup_hash,
                     store_id=store_id,
                     expires_at=datetime.now(UTC),
+                    state="manual",
+                    issued_by_user_id=user_id,
                 )
             )
 

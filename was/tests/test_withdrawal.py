@@ -59,6 +59,8 @@ async def seed_activity(sm, user_id: str) -> None:
             expires_at=utcnow() + timedelta(minutes=5),
             used_at=utcnow(),
             used_by=user_id,
+            state="manual",
+            issued_by_user_id=user_id,
         )
         db.add(qr)
         await db.flush()

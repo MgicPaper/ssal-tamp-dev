@@ -41,7 +41,7 @@ class Ctx:
 
     async def issue(self, key: str) -> dict:
         res = await self.client.post(
-            "/api/store/qr-tokens",
+            "/api/store/qr-tokens?state=auto",
             json={"type": "accumulate", "count": 1},
             headers={"X-Store-Key": key},
         )

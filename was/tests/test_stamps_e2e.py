@@ -76,7 +76,7 @@ async def test_dev_login_issue_and_claim_with_session_cookie(dev_app: FastAPI) -
 
         # POS issues a QR with the seeded key (no cookie, no Origin needed).
         issued = await pos.post(
-            "/api/store/qr-tokens",
+            "/api/store/qr-tokens?state=auto",
             json={"type": "accumulate", "count": 1},
             headers={"X-Store-Key": store_key},
         )
@@ -120,7 +120,9 @@ async def test_dev_login_issue_and_claim_with_session_cookie(dev_app: FastAPI) -
         token2 = (
             (
                 await pos.post(
-                    "/api/store/qr-tokens", json={"count": 1}, headers={"X-Store-Key": store_key}
+                    "/api/store/qr-tokens?state=auto",
+                    json={"count": 1},
+                    headers={"X-Store-Key": store_key},
                 )
             )
             .json()["url"]
