@@ -139,7 +139,8 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `GET\|POST /api/auth/kakao/unlink-webhook` | 카카오 "연결 해제 웹훅" 수신 (카카오 서버 → 우리 서버, `Authorization: KakaoAK <대표 어드민 키>` 검증, 인증 후엔 항상 200) |
 | `GET /api/admin/stores` | `200 [{"store": StoreRef, "role": "owner"\|"staff"}]` (내가 멤버인 매장) |
 | `GET /api/admin/stores/{public_id}/keys` | `200 [{"id": str, "label": str, "created_at": str, "revoked_at": str\|null, "last_used_at": str\|null}]` |
-| `POST /api/admin/stores/{public_id}/keys` body `{"label": str}` | `201 {"id": str, "label": str, "key": str}` (`key`는 이 응답에서 **한 번만** 노출) |
+| `GET /api/admin/stores/{public_id}/qr-tokens/{id}` | `200 {"id", "status": "issued"\|"claimed"\|"expired", "claimed_at"}` (점주 수동 발급 QR 상태 폴링용, 다른 매장 id는 404) |
+| `POST /api/admin/stores/{public_id}/keys` body `{"label": str}` (앞뒤 공백 제거 후 1~50자) | `201 {"id": str, "label": str, "key": str}` (`key`는 이 응답에서 **한 번만** 노출) |
 | `POST /api/admin/stores/{public_id}/keys/{id}/revoke` | `204` (멱등) |
 | `POST /api/admin/stores/{public_id}/qr-tokens` body `{"reason": str}` | `201` 발급 응답과 동일, 항상 `state: "manual"`, 발급자 = 로그인한 점주 |
 | `GET /api/admin/stores/{public_id}/qr-tokens?limit=50&before=<id>` | `200 [{"id", "state", "reason": str\|null, "issued_by": {"kind": "key"\|"user", "label": str}, "created_at", "status", "claimed_at"}]` (최신순 발급 기록) |
