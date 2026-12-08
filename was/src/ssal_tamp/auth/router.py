@@ -43,7 +43,7 @@ from ssal_tamp.core.errors import AppError
 from ssal_tamp.core.security import constant_time_equals, generate_token
 from ssal_tamp.models import User
 from ssal_tamp.schemas.auth import MeResponse
-from ssal_tamp.schemas.common import ApiModel
+from ssal_tamp.schemas.common import ApiModel, ErrorResponse
 
 MAX_CODE_LEN = 1024
 MAX_STATE_LEN = 256
@@ -89,9 +89,26 @@ def _delete_state_cookie(response: Response, settings: Settings) -> None:
     )
 
 
-@router.get("/kakao/login", status_code=302, response_class=RedirectResponse)
+@router.get(
+    "/kakao/login",
+    status_code=302,
+    response_class=RedirectResponse,
+    summary="카카오 로그인 시작",
+    description="""브라우저를 이 주소로 **페이지 이동**시킨다 (fetch·XHR 아님).
+카카오 인가 페이지로 302.
+
+- 서버가 1회용 state를 서명 쿠키로 저장한다 (10분 유효).
+- 카카오 키가 설정되지 않았으면 `302 /?login_error=KAKAO_NOT_CONFIGURED`.
+
+Swagger의 "Try it out"으로는 동작을 확인할 수 없다 (리다이렉트).""",
+    response_description="카카오 인가 페이지로 이동",
+)
 async def kakao_login(
-    next: str | None = Query(default=None),
+    next: str | None = Query(
+        default=None,
+        description="로그인 후 돌아올 같은 사이트 내 경로 (예: `/c/<token>`). "
+        "외부 주소·`//`로 시작하는 값 등은 무시하고 `/`로 돌아온다",
+    ),
     settings: Settings = Depends(get_settings),
     kakao: KakaoAuthService = Depends(get_kakao_service),
 ) -> RedirectResponse:
@@ -113,7 +130,22 @@ async def kakao_login(
     return response
 
 
-@router.get("/kakao/callback", status_code=302, response_class=RedirectResponse)
+@router.get(
+    "/kakao/callback",
+    status_code=302,
+    response_class=RedirectResponse,
+    summary="카카오 로그인 콜백",
+    description="""카카오가 호출한다. 카카오 콘솔의 **Redirect URI**로 등록하는 주소
+(`<PUBLIC_BASE_URL>/api/auth/kakao/callback`). 직접 호출할 일은 없다.
+
+- 성공: 유저 생성/조회 → 세션 쿠키 발급 → `next`로 302
+- 사용자가 동의 취소: 로그인 없이 `next`로 302
+- 실패: `302 /?login_error=<code>`
+  - `OAUTH_STATE_INVALID` state 없음·불일치·만료
+  - `KAKAO_LOGIN_FAILED` 카카오 토큰/프로필 조회 실패
+  - `KAKAO_NOT_CONFIGURED` 카카오 키 미설정""",
+    response_description="`next` 또는 `/?login_error=<code>`로 이동",
+)
 async def kakao_callback(
     request: Request,
     # No max_length here: a 422 JSON body would strand the user; oversize values are
@@ -157,18 +189,30 @@ async def kakao_callback(
     return response
 
 
-@router.get("/me", response_model=MeResponse)
+@router.get(
+    "/me",
+    response_model=MeResponse,
+    summary="내 정보 (로그인 확인)",
+    description="SPA는 이 API의 `200`/`401`로 로그인 여부를 판단한다.",
+    responses={401: {"model": ErrorResponse, "description": "`UNAUTHORIZED`: 비로그인"}},
+)
 async def me(user: User = Depends(get_current_user)) -> MeResponse:
     return MeResponse(id=user.id, nickname=user.nickname)
 
 
-@router.post("/logout", status_code=204, response_class=Response)
+@router.post(
+    "/logout",
+    status_code=204,
+    response_class=Response,
+    summary="로그아웃",
+    description="현재 세션을 서버에서 폐기하고 쿠키를 지운다. 로그인 안 한 상태여도 항상 `204`.",
+)
 async def logout(
     request: Request,
     settings: Settings = Depends(get_settings),
     db: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Revoke the current session and clear the cookie. Idempotent: always 204."""
+    # Idempotent: always 204.
     token = request.cookies.get(session_cookie_name(settings))
     if token:
         await revoke_session_token(db, token)
@@ -179,11 +223,24 @@ async def logout(
 
 
 class DevLoginRequest(ApiModel):
-    kakao_id: str = Field(min_length=1, max_length=64)
-    nickname: str | None = Field(default=None, max_length=100)
+    kakao_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="가짜 카카오 id. 같은 값이면 같은 계정으로 로그인된다",
+        examples=["test-user-1"],
+    )
+    nickname: str | None = Field(
+        default=None, max_length=100, description="닉네임 (선택)", examples=["테스터"]
+    )
 
 
-@dev_router.post("/login", response_model=MeResponse)
+@dev_router.post(
+    "/login",
+    response_model=MeResponse,
+    summary="개발용 로그인",
+    description="카카오 없이 아무 `kakao_id`로나 로그인하고 세션 쿠키를 받는다. "
+    "Swagger에서 세션 API를 시험할 때 먼저 호출한다. **dev 전용**, 그 외 환경에서는 404.",
+)
 async def dev_login(
     body: DevLoginRequest,
     request: Request,
@@ -191,8 +248,7 @@ async def dev_login(
     settings: Settings = Depends(get_settings),
     db: AsyncSession = Depends(get_session),
 ) -> MeResponse:
-    """Log in as any kakao_id without Kakao. Only mounted when APP_ENV=dev and
-    DEV_LOGIN_ENABLED=true (see main.create_app); the check below is a second guard."""
+    # Only mounted when dev login is active (see main.create_app); this is a second guard.
     if not settings.dev_login_active:
         raise AppError("NOT_FOUND", 404, "Not Found")
     if is_tombstone(body.kakao_id):
@@ -209,13 +265,18 @@ async def dev_login(
 
 
 class DevStatusResponse(ApiModel):
-    dev_login: bool
+    dev_login: bool = Field(description="항상 `true` (꺼져 있으면 이 API 자체가 404)")
 
 
-@dev_router.get("/status", response_model=DevStatusResponse)
+@dev_router.get(
+    "/status",
+    response_model=DevStatusResponse,
+    summary="개발용 로그인 사용 가능 여부",
+    description="SPA가 개발용 로그인 버튼을 띄울지 판단한다. 개발용 로그인과 같은 조건에서만 "
+    "존재하며, 그 외에는 404.",
+)
 async def dev_status(settings: Settings = Depends(get_settings)) -> DevStatusResponse:
-    """Lets the SPA decide at runtime whether to show a dev login button. Mounted under
-    exactly the same conditions as dev login, so it 404s otherwise."""
+    # Mounted under exactly the same conditions as dev login, so it 404s otherwise.
     if not settings.dev_login_active:
         raise AppError("NOT_FOUND", 404, "Not Found")
     return DevStatusResponse(dev_login=True)
@@ -225,7 +286,9 @@ async def dev_status(settings: Settings = Depends(get_settings)) -> DevStatusRes
 
 
 class WithdrawRequest(ApiModel):
-    confirm: StrictBool
+    confirm: StrictBool = Field(
+        description='반드시 JSON `true` (`"true"`, `1` 등은 422). 실수로 탈퇴하는 것을 막는다'
+    )
 
     @field_validator("confirm")
     @classmethod
@@ -235,7 +298,19 @@ class WithdrawRequest(ApiModel):
         return v
 
 
-@account_router.post("/withdraw", status_code=204, response_class=Response)
+@account_router.post(
+    "/withdraw",
+    status_code=204,
+    response_class=Response,
+    summary="회원 탈퇴",
+    description="""**되돌릴 수 없다.** 성공하면 `204`와 함께 세션 쿠키가 지워진다.
+
+- 모든 세션 폐기, 카카오 연결 끊기 (서버에 `KAKAO_ADMIN_KEY`가 있을 때)
+- 카카오 id를 식별 불가능한 값으로 교체, 닉네임 삭제
+- 스탬프 카드·쿠폰·매장 멤버십 삭제 (적립 기록은 익명으로 매장 통계에만 남음)
+- 같은 카카오 계정으로 다시 로그인하면 **새 계정**, 0개부터 시작""",
+    responses={401: {"model": ErrorResponse, "description": "`UNAUTHORIZED`: 로그인 필요"}},
+)
 async def withdraw(
     body: WithdrawRequest,
     user: User = Depends(get_current_user),
@@ -243,7 +318,7 @@ async def withdraw(
     db: AsyncSession = Depends(get_session),
     kakao: KakaoAuthService = Depends(get_kakao_service),
 ) -> Response:
-    """Irreversible account withdrawal (ARCHITECTURE.md 3-1, I2 option B)."""
+    # Irreversible account withdrawal (ARCHITECTURE.md 3-1, I2 option B).
     original_kakao_id = await withdraw_user(db, user)
     if original_kakao_id is not None:
         # After the commit: a Kakao failure is logged and never undoes the withdrawal.

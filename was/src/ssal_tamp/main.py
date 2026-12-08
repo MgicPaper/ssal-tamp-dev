@@ -12,6 +12,7 @@ from ssal_tamp.core.config import get_settings
 from ssal_tamp.core.csrf import CsrfOriginMiddleware
 from ssal_tamp.core.errors import register_error_handlers
 from ssal_tamp.core.middleware import SecurityHeadersMiddleware
+from ssal_tamp.core.openapi import APP_DESCRIPTION, OPENAPI_TAGS
 from ssal_tamp.customer.router import me_router, stamps_router
 from ssal_tamp.public.router import router as public_router
 from ssal_tamp.schemas import ErrorResponse, HealthResponse
@@ -26,6 +27,8 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="ssal-tamp",
         version="0.1.0",
+        description=APP_DESCRIPTION,
+        openapi_tags=OPENAPI_TAGS,
         docs_url="/api/docs" if docs_enabled else None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if docs_enabled else None,
@@ -66,7 +69,13 @@ def create_app() -> FastAPI:
             "DEV_LOGIN_ALLOW_PRIVATE_NETWORK=true)."
         )
 
-    @app.get("/api/health", response_model=HealthResponse, tags=["health"])
+    @app.get(
+        "/api/health",
+        response_model=HealthResponse,
+        tags=["health"],
+        summary="헬스 체크",
+        description='서버가 떠 있으면 `200 {"status": "ok"}`. DB는 확인하지 않는다.',
+    )
     async def health() -> HealthResponse:
         return HealthResponse(status="ok")
 

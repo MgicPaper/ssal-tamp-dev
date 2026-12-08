@@ -21,7 +21,9 @@ from ssal_tamp.store.deps import StoreKeyAuth, get_current_store, get_store_key_
 router = APIRouter(
     prefix="/api/store",
     tags=["store"],
-    responses={401: {"model": ErrorResponse}},
+    responses={
+        401: {"model": ErrorResponse, "description": "`STORE_KEY_INVALID`: 기기 키 없음·무효·폐기"}
+    },
 )
 
 
@@ -29,11 +31,32 @@ router = APIRouter(
     "/qr-tokens",
     status_code=201,
     response_model=QrTokenCreateResponse,
-    responses={429: {"model": ErrorResponse}},
+    summary="일회용 QR 발급",
+    description="""결제 1건마다 호출해 일회용 QR을 발급한다. 응답의 `url`을 QR 코드로 화면에 띄운다.
+
+- 토큰은 **한 번만** 적립에 쓸 수 있고 기본 5분 뒤 만료된다.
+- 발급 기록에 `state`, `reason`, 발급 시각, 발급한 기기 키가 남는다.
+- 매장당 시간당 발급 상한(기본 120개)을 넘으면 `429 RATE_LIMITED`.
+- 적립 여부는 `GET /api/store/qr-tokens/{id}`로 폴링한다.""",
+    response_description="발급된 QR",
+    responses={
+        422: {
+            "model": ErrorResponse,
+            "description": "`state` 없음/잘못됨, `manual`인데 `reason` 없음, "
+            "`auto`인데 `reason` 있음",
+        },
+        429: {
+            "model": ErrorResponse,
+            "description": "`RATE_LIMITED`: 매장당 시간당 발급 상한 초과 (`Retry-After` 헤더)",
+        },
+    },
 )
 async def create_qr_token(
     body: QrTokenCreateRequest,
-    state: QrState = Query(),
+    state: QrState = Query(
+        description="**필수.** `auto` 결제 흐름에서 자동 발급 / "
+        "`manual` 직원이 수동 발급 (`reason` 필수)"
+    ),
     auth: StoreKeyAuth = Depends(get_store_key_auth),
     db: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
@@ -57,7 +80,15 @@ async def create_qr_token(
 @router.get(
     "/qr-tokens/{token_id}",
     response_model=QrTokenStatusResponse,
-    responses={404: {"model": ErrorResponse}},
+    summary="QR 적립 여부 조회",
+    description="발급한 QR이 적립됐는지 확인한다. 기기 화면이 2초 간격 정도로 폴링해 "
+    '`claimed`가 되면 "적립 완료"를 띄운다. `token_id`는 발급 응답의 `id`.',
+    responses={
+        404: {
+            "model": ErrorResponse,
+            "description": "`TOKEN_INVALID`: 없는 id 또는 다른 매장의 id (구분하지 않음)",
+        }
+    },
 )
 async def get_qr_token_status(
     token_id: str,

@@ -44,15 +44,26 @@ _KEY_ID_RE = re.compile(r"[0-9]{1,18}")
 router = APIRouter(
     prefix="/api/admin",
     tags=["admin"],
-    responses={401: {"model": ErrorResponse}},
+    responses={401: {"model": ErrorResponse, "description": "`UNAUTHORIZED`: 로그인 필요"}},
 )
 store_router = APIRouter(
     prefix="/stores/{public_id}",
-    responses={404: {"model": ErrorResponse}},
+    responses={
+        404: {
+            "model": ErrorResponse,
+            "description": "`NOT_FOUND`: 없는 매장이거나 내가 owner가 아닌 매장 (구분하지 않음)",
+        }
+    },
 )
 
 
-@router.get("/stores", response_model=list[AdminStoreResponse])
+@router.get(
+    "/stores",
+    response_model=list[AdminStoreResponse],
+    summary="내 매장 목록",
+    description="내가 멤버인 매장. 점주로 등록되지 않았으면 `[]`. 이후 API의 `{public_id}`는 "
+    "여기서 얻는다.",
+)
 async def my_stores(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
@@ -69,7 +80,12 @@ async def my_stores(
     ]
 
 
-@store_router.get("/keys", response_model=list[StoreKeyResponse])
+@store_router.get(
+    "/keys",
+    response_model=list[StoreKeyResponse],
+    summary="기기 키 목록",
+    description="폐기된 키를 포함한 전체 목록, 최신 발급 순. 키 원문은 절대 나오지 않는다.",
+)
 async def list_keys(
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
@@ -91,7 +107,14 @@ async def list_keys(
     ]
 
 
-@store_router.post("/keys", status_code=201, response_model=StoreKeyCreateResponse)
+@store_router.post(
+    "/keys",
+    status_code=201,
+    response_model=StoreKeyCreateResponse,
+    summary="기기 키 발급",
+    description="매장 기기(POS·태블릿)용 키를 발급한다. 응답의 `key`는 **이번 한 번만** 나오므로 "
+    "바로 기기에 설정한다. 잃어버리면 폐기 후 새로 발급한다.",
+)
 async def create_key(
     body: StoreKeyCreateRequest,
     owned: OwnedStore = Depends(get_owned_store),
@@ -103,14 +126,21 @@ async def create_key(
     return StoreKeyCreateResponse(id=str(key.id), label=body.label, key=plaintext)
 
 
-@store_router.post("/keys/{key_id}/revoke", status_code=204, response_class=Response)
+@store_router.post(
+    "/keys/{key_id}/revoke",
+    status_code=204,
+    response_class=Response,
+    summary="기기 키 폐기",
+    description="즉시 효력: 다음 요청부터 그 키는 `401 STORE_KEY_INVALID`. 멱등이라 다시 호출해도 "
+    "`204`이며 처음 폐기 시각이 유지된다. 다른 매장의 키 id나 없는 id는 `404 NOT_FOUND`.",
+)
 async def revoke_key(
     key_id: str,
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
 ) -> None:
-    """Idempotent: revoking again keeps the first `revoked_at`. Key auth reads the row on
-    every request, so the key stops working as soon as this commits."""
+    # Idempotent: revoking again keeps the first `revoked_at`. Key auth reads the row on
+    # every request, so the key stops working as soon as this commits.
     if not _KEY_ID_RE.fullmatch(key_id):
         raise not_found()
     mine = and_(StoreKey.id == int(key_id), StoreKey.store_id == owned.store.id)
@@ -126,7 +156,16 @@ async def revoke_key(
     "/qr-tokens",
     status_code=201,
     response_model=QrTokenCreateResponse,
-    responses={429: {"model": ErrorResponse}},
+    summary="수동 QR 발급 (점주)",
+    description="결제기 장애 등으로 점주가 직접 QR을 발급한다. 응답은 기기 발급과 같고 항상 "
+    '`state: "manual"`, 발급자는 로그인한 점주로 기록된다. 적립 여부는 '
+    "`GET .../qr-tokens/{token_id}`로 폴링한다.",
+    responses={
+        429: {
+            "model": ErrorResponse,
+            "description": "`RATE_LIMITED`: 기기 발급과 공유하는 매장당 시간당 상한 초과",
+        }
+    },
 )
 async def issue_manual_token(
     body: ManualQrTokenRequest,
@@ -147,14 +186,24 @@ async def issue_manual_token(
     return qr_tokens.created_response(issued, settings)
 
 
-@store_router.get("/qr-tokens", response_model=list[IssuanceLogEntry])
+@store_router.get(
+    "/qr-tokens",
+    response_model=list[IssuanceLogEntry],
+    summary="QR 발급 기록",
+    description="자동·수동 발급 전체 기록, 최신 순. "
+    "발급 주체·사유·적립 여부를 감사용으로 확인한다.",
+)
 async def issuance_log(
-    limit: int = Query(default=50, ge=1, le=100),
-    before: str | None = Query(default=None, max_length=36),
+    limit: int = Query(default=50, ge=1, le=100, description="한 번에 가져올 개수 (1~100)"),
+    before: str | None = Query(
+        default=None,
+        max_length=36,
+        description="다음 페이지: 이전 응답 마지막 항목의 `id`. 이 매장에 없는 id면 422",
+    ),
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
 ) -> list[IssuanceLogEntry]:
-    """Newest first. `before` is the id of the last entry of the previous page."""
+    # Newest first. `before` is the id of the last entry of the previous page.
     query = (
         select(QrToken, StoreKey.label, User.nickname)
         .outerjoin(StoreKey, StoreKey.id == QrToken.issued_by_key_id)
@@ -192,14 +241,19 @@ async def issuance_log(
     ]
 
 
-@store_router.get("/qr-tokens/{token_id}", response_model=QrTokenStatusResponse)
+@store_router.get(
+    "/qr-tokens/{token_id}",
+    response_model=QrTokenStatusResponse,
+    summary="QR 적립 여부 조회 (점주)",
+    description="수동 발급 후 점주 화면이 2초 간격으로 폴링한다. 다른 매장의 id나 없는 id는 "
+    "`404 TOKEN_INVALID`.",
+)
 async def get_token_status(
     token_id: str,
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
 ) -> QrTokenStatusResponse:
-    """Polled every 2 s by the owner page after a manual issuance: one row by primary key.
-    Another store's id answers like a nonexistent one (404 TOKEN_INVALID)."""
+    # One row by primary key; another store's id answers like a nonexistent one.
     row = await qr_tokens.get_store_token(db, owned.store, token_id)
     return qr_tokens.status_response(row)
 
@@ -211,14 +265,19 @@ def _issuer(token: QrToken, key_label: str | None, nickname: str | None) -> Issu
     return Issuer(kind="key", label=key_label or KEY_FALLBACK_LABEL)
 
 
-@store_router.get("/stats", response_model=StatsResponse)
+@store_router.get(
+    "/stats",
+    response_model=StatsResponse,
+    summary="발급·적립 통계",
+    description="최근 `days` * 24시간 동안의 자동/수동 발급 수, 그중 적립된 수, 쿠폰 발급 수.",
+)
 async def stats(
-    days: int = Query(default=7, ge=1, le=90),
+    days: int = Query(default=7, ge=1, le=90, description="집계 기간 (1~90일)"),
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
 ) -> StatsResponse:
-    """Rolling window of `days` * 24 h. `claimed` counts the tokens issued in the window
-    that have been claimed, so it never exceeds `issued`."""
+    # Rolling window of `days` * 24 h. `claimed` counts the tokens issued in the window
+    # that have been claimed, so it never exceeds `issued`.
     since = utcnow() - timedelta(days=days)
     rows = await db.execute(
         select(QrToken.state, func.count(), func.count(QrToken.used_at))
