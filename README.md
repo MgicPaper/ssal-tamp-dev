@@ -88,8 +88,8 @@ phone on the same network) to claim a stamp.
 
 Owners manage their store at `/admin` (store keys, manual QR issuance with a reason, issuance
 history, stats) through `/api/admin/*`. There is no self sign-up: the operator links an
-owner to a store with a script. The backend is adding `ssal_tamp.scripts.add_owner` now, so
-it may not exist on an older build yet.
+owner to a store with `ssal_tamp.scripts.add_owner`. Unused QR tokens are kept 90 days so the
+issuance history and stats stay complete (`cleanup --token-days`).
 
 1. The owner logs in once with Kakao (any mode with real Kakao keys, e.g. tunnel mode), opens
    `/admin` and copies their user id shown there.

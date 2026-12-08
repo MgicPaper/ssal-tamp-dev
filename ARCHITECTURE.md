@@ -139,7 +139,7 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `GET\|POST /api/auth/kakao/unlink-webhook` | 카카오 "연결 해제 웹훅" 수신 (카카오 서버 → 우리 서버, `Authorization: KakaoAK <대표 어드민 키>` 검증, 인증 후엔 항상 200) |
 | `GET /api/admin/stores` | `200 [{"store": StoreRef, "role": "owner"\|"staff"}]` (내가 멤버인 매장) |
 | `GET /api/admin/stores/{public_id}/keys` | `200 [{"id": str, "label": str, "created_at": str, "revoked_at": str\|null, "last_used_at": str\|null}]` |
-| `GET /api/admin/stores/{public_id}/qr-tokens/{id}` | `200 {"id", "status": "issued"\|"claimed"\|"expired", "claimed_at"}` (점주 수동 발급 QR 상태 폴링용, 다른 매장 id는 404) |
+| `GET /api/admin/stores/{public_id}/qr-tokens/{id}` | `200 {"id", "status": "issued"\|"claimed"\|"expired", "claimed_at"}` (점주 수동 발급 QR 상태 폴링용). 없는/다른 매장 토큰 id는 `404 TOKEN_INVALID`, 내가 owner가 아닌 매장은 `404 NOT_FOUND` |
 | `POST /api/admin/stores/{public_id}/keys` body `{"label": str}` (앞뒤 공백 제거 후 1~50자) | `201 {"id": str, "label": str, "key": str}` (`key`는 이 응답에서 **한 번만** 노출) |
 | `POST /api/admin/stores/{public_id}/keys/{id}/revoke` | `204` (멱등) |
 | `POST /api/admin/stores/{public_id}/qr-tokens` body `{"reason": str}` | `201` 발급 응답과 동일, 항상 `state: "manual"`, 발급자 = 로그인한 점주 |
@@ -195,7 +195,15 @@ stamp_cards  (user_id, store_id, count, updated_at,  PK(user_id, store_id))
 stamp_logs   (id PK, user_id, store_id, qr_token_id UNIQUE FK, delta, created_at)
 coupons      (id PK, user_id, store_id, status, issued_at, used_at)
 sessions     (id PK, user_id, token_hash UNIQUE, expires_at, revoked_at)   -- 선택
+store_members(user_id, store_id, role owner|staff, created_at,  PK(user_id, store_id))
 ```
+
+추가 칼럼 (QR 발급 기록 / 운영):
+- `qr_tokens`: `state` auto|manual, `reason`, `issued_by_key_id`, `issued_by_user_id` (둘 중 정확히 하나), `order_ref` (UNIQUE(store_id, order_ref), 지금은 NULL)
+- `store_keys`: `label`, `last_used_at` (분당 최대 1회 갱신)
+- `coupons.expires_at`, `stamp_cards.last_stamped_at`
+
+보존 기간: 미사용 QR 토큰은 90일 후 정리(`cleanup --token-days`, 발급 기록·통계 기간과 동일), 적립된 토큰은 원장과 연결되어 삭제하지 않음.
 
 - `stamp_logs.qr_token_id UNIQUE` → 원자적 UPDATE가 뚫려도 **DB 레벨에서 중복 적립 이중 차단**.
 - `stamp_cards`는 조회용 캐시, `stamp_logs`가 원장(ledger). 같은 트랜잭션에서 갱신.
