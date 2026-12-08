@@ -6,6 +6,8 @@
 #   TLS_KEY_FILE   private key, path inside the container
 
 # Port 80: redirect everything to the canonical HTTPS origin.
+include /etc/nginx/snippets/upstream-docker.conf;
+
 server {
     listen 8080 default_server;
     server_name _;

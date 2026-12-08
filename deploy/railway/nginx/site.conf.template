@@ -1,0 +1,30 @@
+# Railway site: plain HTTP on $PORT. TLS ends at Railway's edge, which forwards to this
+# service only; nothing else is public (was and mysql have no public domain).
+#
+# No HSTS: $https is empty on this listener, so the $hsts_header map yields nothing.
+
+# Railway's private DNS (from /etc/resolv.conf), so was.railway.internal is re-resolved
+# when the backend is redeployed.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+resolver_timeout 3s;
+
+upstream was_backend {
+    zone was_backend 64k;
+    server ${WAS_HOST}:${WAS_PORT} resolve;
+    keepalive 16;
+}
+
+server {
+    listen ${PORT} default_server;
+    listen [::]:${PORT} default_server;
+    server_name _;
+
+    # Real client IP for per-IP rate limits and the access log. Every request reaches this
+    # listener through Railway's edge, which sets X-Real-IP to the visitor's address.
+    set_real_ip_from 0.0.0.0/0;
+    set_real_ip_from ::/0;
+    real_ip_header X-Real-IP;
+    real_ip_recursive off;
+
+    include /etc/nginx/snippets/app.conf;
+}

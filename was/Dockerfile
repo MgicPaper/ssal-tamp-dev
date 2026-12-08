@@ -15,13 +15,13 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /src
 
 # Dependencies first (cached layer), then the project itself as a regular (non-editable) wheel.
+# No `--mount=type=cache`: Railway builds this file too and rejects cache mounts without
+# its own id prefix.
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-dev --no-install-project
 COPY README.md ./
 COPY src ./src
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable
+RUN uv sync --locked --no-dev --no-editable
 
 # ---- runtime ----------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE}

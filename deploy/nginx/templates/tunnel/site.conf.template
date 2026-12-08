@@ -6,6 +6,8 @@
 # No HSTS here: $https is empty on this plain-HTTP listener, so the $hsts_header map yields
 # nothing. That is deliberate: a trycloudflare.com host or a personal test domain should
 # not be pinned by a dev stack.
+include /etc/nginx/snippets/upstream-docker.conf;
+
 server {
     listen 8080 default_server;
     server_name _;
