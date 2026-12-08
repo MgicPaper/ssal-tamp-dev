@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, type CreatedDeviceKey, type DeviceKey } from "../../api";
+import { api, KEY_LABEL_MAX, type CreatedDeviceKey, type DeviceKey } from "../../api";
 import { formatDate, isAbort } from "../../lib/messages";
 import { formErrorMessage } from "../../lib/reason";
 import { CopyButton } from "../CopyButton";
@@ -20,6 +20,9 @@ export function KeysPanel({ publicId, onAccessError }: PanelProps) {
   const listRef = useRef<HTMLHeadingElement>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement>());
   const restoreFocus = useRef<string | null>(null);
+
+  // Counted as the server does: code points, after trimming.
+  const labelLength = [...label.trim()].length;
 
   const refresh = useCallback(() => setReload((n) => n + 1), []);
 
@@ -50,8 +53,9 @@ export function KeysPanel({ publicId, onAccessError }: PanelProps) {
   async function create(e: FormEvent) {
     e.preventDefault();
     const name = label.trim();
-    if (!name) {
-      setNotice({ tone: "error", text: "기기 이름을 입력해주세요." });
+    if (!name || labelLength > KEY_LABEL_MAX) {
+      const text = name ? `기기 이름은 ${KEY_LABEL_MAX}자 이내로 입력해주세요.` : "기기 이름을 입력해주세요.";
+      setNotice({ tone: "error", text });
       return;
     }
     setBusy(true);
@@ -97,11 +101,16 @@ export function KeysPanel({ publicId, onAccessError }: PanelProps) {
         <input
           id="key-label"
           value={label}
-          maxLength={100}
+          maxLength={KEY_LABEL_MAX}
+          aria-invalid={labelLength > KEY_LABEL_MAX}
+          aria-describedby="key-label-count"
           autoComplete="off"
           onChange={(e) => setLabel(e.target.value)}
           placeholder="예: 카운터 태블릿"
         />
+        <p id="key-label-count" className="counter hint">
+          {labelLength} / {KEY_LABEL_MAX}자
+        </p>
         <button type="submit" className="btn btn-primary" disabled={busy}>
           기기 키 만들기
         </button>

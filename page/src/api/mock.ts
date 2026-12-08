@@ -29,9 +29,11 @@
 // Every dev-login user owns nothing (empty list). mockRevokeMembership() drops
 // one membership so the next /api/admin call for that store is 404 NOT_FOUND.
 // A key created in /admin works on /store for that store; a revoked one fails.
+// Admin manual issuance with the reason "short" gets a 20 s TTL.
 
 import {
   ApiError,
+  KEY_LABEL_MAX,
   REASON_MAX,
   type Api,
   type ClaimResult,
@@ -458,7 +460,7 @@ export const mockApi: Api = {
     delay(() => {
       const storeId = requireOwner(publicId);
       const name = label.trim();
-      if (!name) fail("VALIDATION_ERROR", "label");
+      if (!name || [...name].length > KEY_LABEL_MAX) fail("VALIDATION_ERROR", "label must be 1..50 chars");
       const secret = `sk_mock_${randomToken(24)}`;
       const key: MockKey = {
         storeId,
@@ -485,8 +487,18 @@ export const mockApi: Api = {
     delay(() => {
       const storeId = requireOwner(publicId);
       const label = currentUser().nickname ?? "점주";
-      return issueToken(storeId, "manual", checkReason(reason), { kind: "user", label }, TOKEN_TTL_SEC);
+      const checked = checkReason(reason);
+      const ttl = checked === "short" ? SHORT_TTL_SEC : TOKEN_TTL_SEC;
+      return issueToken(storeId, "manual", checked, { kind: "user", label }, ttl);
     }),
+
+  adminQrState: (publicId, id, signal) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const t = st().tokens.get(id);
+      if (!t || t.storeId !== storeId) fail("NOT_FOUND", "not found");
+      return { id, ...tokenStatus(t) };
+    }, signal, 120),
 
   adminQrLog: (publicId, query, signal) =>
     delay(() => {

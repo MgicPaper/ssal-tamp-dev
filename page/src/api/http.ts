@@ -127,6 +127,8 @@ export const httpApi: Api = {
     request(`/api/admin/stores/${seg(publicId)}/keys/${seg(keyId)}/revoke`, { method: "POST" }),
   adminIssueQr: (publicId, reason) =>
     request(`/api/admin/stores/${seg(publicId)}/qr-tokens`, { method: "POST", body: { reason } }),
+  adminQrState: (publicId, id, signal) =>
+    request(`/api/admin/stores/${seg(publicId)}/qr-tokens/${seg(id)}`, { signal }),
   adminQrLog: (publicId, query, signal) => {
     const qs = new URLSearchParams();
     if (query.limit !== undefined) qs.set("limit", String(query.limit));

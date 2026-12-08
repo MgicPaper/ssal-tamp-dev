@@ -10,7 +10,12 @@ const PAGE_SIZE = 20;
 
 const STATUS_LABEL: Record<QrTokenStatus, string> = { issued: "대기 중", claimed: "적립 완료", expired: "만료" };
 
-export function LogPanel({ publicId, onAccessError }: PanelProps) {
+interface Props extends PanelProps {
+  /** Changing this reloads the first page. */
+  refreshKey: number;
+}
+
+export function LogPanel({ publicId, onAccessError, refreshKey }: Props) {
   const [rows, setRows] = useState<IssuanceRecord[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -46,7 +51,7 @@ export function LogPanel({ publicId, onAccessError }: PanelProps) {
   useEffect(() => {
     void load();
     return () => request.current?.abort();
-  }, [load]);
+  }, [load, refreshKey]);
 
   return (
     <div>

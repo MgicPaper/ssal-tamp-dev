@@ -37,6 +37,7 @@ The mock is tree-shaken out of normal builds.
   - 404: "(모의) 이 매장 권한 해제" drops the membership; the next request (open another tab such as
     발급 기록) returns to the list with "접근 권한이 없는 매장".
   - A key created here works on `/store` (client-side navigation only) and fails there once revoked.
+  - 수동 QR 발급 with the reason `short` issues a 20 s QR to demo expiry.
 
 - Users: data is per user. The Kakao button logs in the seeded "데모 손님" (3 + 7 stamps).
 - Dev login: shown on `/` and `/c/:token` because the mock's `GET /api/auth/dev/status` answers
