@@ -24,15 +24,26 @@
 // per kakao_id starting from zero. `GET /api/auth/dev/status` answers 200
 // {"dev_login": true}; open any page with `?mock_dev_login=0` to get the 404
 // (dev login hidden). Withdraw deletes the user; logging in again starts at 0.
+//
+// Owner admin: "데모 손님" (Kakao button) owns "데모 카페" and "밀가루 베이커리".
+// Every dev-login user owns nothing (empty list). mockRevokeMembership() drops
+// one membership so the next /api/admin call for that store is 404 NOT_FOUND.
+// A key created in /admin works on /store for that store; a revoked one fails.
 
 import {
   ApiError,
+  REASON_MAX,
   type Api,
   type ClaimResult,
   type Coupon,
+  type DeviceKey,
   type ErrorCode,
+  type IssuanceRecord,
   type Me,
   type QrPreview,
+  type QrState,
+  type QrTokenIssued,
+  type QrTokenStatus,
   type StoreRef,
 } from "./types";
 
@@ -55,6 +66,7 @@ const ERROR_STATUS: Record<ErrorCode, number> = {
   OAUTH_STATE_INVALID: 400,
   KAKAO_LOGIN_FAILED: 502,
   KAKAO_NOT_CONFIGURED: 503,
+  NOT_FOUND: 404,
   NETWORK: 0,
   UNKNOWN: 500,
 };
@@ -89,8 +101,18 @@ interface MockToken {
   id: string;
   token: string;
   storeId: keyof typeof STORES;
+  createdAt: number;
   expiresAt: number;
   claimedAt: number | null;
+  state: QrState;
+  reason: string | null;
+  issuedBy: IssuanceRecord["issued_by"];
+}
+
+interface MockKey extends DeviceKey {
+  storeId: keyof typeof STORES;
+  /** Plaintext, only so /store can recognise it (a real server keeps a hash). */
+  secret: string | null;
 }
 
 const TOKEN_TTL_SEC = 5 * 60;
@@ -110,6 +132,42 @@ function newUser(nickname: string | null, cards: [string, number][] = []): MockU
   return { id: `mock-user-${userSeq++}`, nickname, cards: new Map(cards), coupons: [] };
 }
 
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+
+/** Past issuance records, newest first, mixing both states and all statuses. */
+function seedTokens(storeId: keyof typeof STORES, count: number, spacingMs: number): MockToken[] {
+  const reasons = ["결제 단말 오류로 직접 발급", "손님이 QR을 놓쳐 재발급", "전화 주문 결제분"];
+  return Array.from({ length: count }, (_, i) => {
+    const manual = i % 4 === 1;
+    const createdAt = Date.now() - 10 * MIN - i * spacingMs;
+    return {
+      id: `${storeId}-seed-${i}`,
+      token: randomToken(32),
+      storeId,
+      createdAt,
+      expiresAt: createdAt + TOKEN_TTL_SEC * 1000,
+      claimedAt: i % 5 === 3 ? null : createdAt + MIN,
+      state: manual ? "manual" : "auto",
+      reason: manual ? reasons[i % reasons.length]! : null,
+      issuedBy: manual && i % 8 === 1 ? { kind: "user", label: "데모 손님" } : { kind: "key", label: "카운터 태블릿" },
+    };
+  });
+}
+
+function seedKey(storeId: keyof typeof STORES, id: string, label: string, ageDays: number, used: boolean, revoked: boolean): MockKey {
+  const at = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+  return {
+    storeId,
+    secret: null,
+    id,
+    label,
+    created_at: at(ageDays),
+    last_used_at: used ? at(0.01) : null,
+    revoked_at: revoked ? at(2) : null,
+  };
+}
+
 // State is created lazily on first use so that nothing in this module runs (or
 // survives tree-shaking) in a production build where the mock is never called.
 function createState() {
@@ -126,7 +184,19 @@ function createState() {
         ]),
       ],
     ]),
-    tokens: new Map<string, MockToken>(), // by id
+    // by id
+    tokens: new Map<string, MockToken>(
+      [...seedTokens("demo", 64, DAY / 3), ...seedTokens("bakery", 6, DAY * 2)].map((t) => [t.id, t]),
+    ),
+    /** user id -> stores they own. */
+    owners: new Map<string, Set<string>>([["mock-user-1", new Set(["demo", "bakery"])]]),
+    keys: [
+      seedKey("demo", "key-1", "카운터 태블릿", 30, true, false),
+      seedKey("demo", "key-2", "예전 계산대", 90, true, true),
+      seedKey("bakery", "key-3", "베이커리 키오스크", 5, false, false),
+    ],
+    /** One entry per coupon issued, for stats. */
+    couponLog: [1, 3, 6, 9, 15, 22].map((d) => ({ storeId: "demo", at: Date.now() - d * DAY })),
     /** Consumed ad-hoc /c/<anything> tokens -> who consumed them and where. */
     consumed: new Map<string, { userId: string; storeId: keyof typeof STORES }>([
       ["reclaim", { userId: "mock-user-1", storeId: "demo" }],
@@ -186,8 +256,61 @@ function loginAs(kakaoId: string, nickname: string | null): Me {
   return { id: u.id, nickname: u.nickname };
 }
 
-function requireStoreKey(key: string): void {
-  if (!key || key === "invalid") fail("STORE_KEY_INVALID", "invalid store key");
+/** The registered device key for this secret, or null for an ad-hoc demo key. */
+function requireStoreKey(key: string): MockKey | null {
+  const found = st().keys.find((k) => k.secret === key) ?? null;
+  if (!key || key === "invalid" || found?.revoked_at) fail("STORE_KEY_INVALID", "invalid store key");
+  return found;
+}
+
+function checkReason(reason: string): string {
+  const trimmed = reason.trim();
+  const n = [...trimmed].length;
+  if (n < 1 || n > REASON_MAX) fail("VALIDATION_ERROR", "reason must be 1..200 chars");
+  return trimmed;
+}
+
+function issueToken(
+  storeId: keyof typeof STORES,
+  state: QrState,
+  reason: string | null,
+  issuedBy: IssuanceRecord["issued_by"],
+  ttl: number,
+): QrTokenIssued {
+  const now = Date.now();
+  const t: MockToken = {
+    id: randomToken(9),
+    token: randomToken(32),
+    storeId,
+    createdAt: now,
+    expiresAt: now + ttl * 1000,
+    claimedAt: null,
+    state,
+    reason,
+    issuedBy,
+  };
+  st().tokens.set(t.id, t);
+  return {
+    id: t.id,
+    url: `${location.origin}/c/${t.token}`,
+    expires_at: new Date(t.expiresAt).toISOString(),
+    ttl_seconds: ttl,
+    state,
+  };
+}
+
+function tokenStatus(t: MockToken): { status: QrTokenStatus; claimed_at: string | null } {
+  const status = t.claimedAt !== null ? "claimed" : Date.now() >= t.expiresAt ? "expired" : "issued";
+  return { status, claimed_at: t.claimedAt === null ? null : new Date(t.claimedAt).toISOString() };
+}
+
+/** Session + owner membership; anything else about the store is hidden behind 404. */
+function requireOwner(publicId: string): keyof typeof STORES {
+  const user = currentUser();
+  for (const id of st().owners.get(user.id) ?? []) {
+    if (STORES[id]!.public_id === publicId) return id;
+  }
+  fail("NOT_FOUND", "not found");
 }
 
 function doClaim(token: string): ClaimResult {
@@ -223,6 +346,7 @@ function doClaim(token: string): ClaimResult {
     // Contract: count is the post-reset value when a coupon is issued.
     coupon_issued = true;
     count -= store.goal;
+    st().couponLog.push({ storeId, at: Date.now() });
     user.coupons.unshift({
       id: randomToken(8),
       store: storeRef(storeId),
@@ -235,24 +359,20 @@ function doClaim(token: string): ClaimResult {
 }
 
 export const mockApi: Api = {
-  issueQrToken: (storeKey, signal) =>
+  issueQrToken: (storeKey, state, reason, signal) =>
     delay(() => {
-      requireStoreKey(storeKey);
-      const ttl = storeKey === "short" ? SHORT_TTL_SEC : TOKEN_TTL_SEC;
-      const t: MockToken = {
-        id: randomToken(9),
-        token: randomToken(32),
-        storeId: "demo",
-        expiresAt: Date.now() + ttl * 1000,
-        claimedAt: null,
-      };
-      st().tokens.set(t.id, t);
-      return {
-        id: t.id,
-        url: `${location.origin}/c/${t.token}`,
-        expires_at: new Date(t.expiresAt).toISOString(),
-        ttl_seconds: ttl,
-      };
+      const key = requireStoreKey(storeKey);
+      if (state !== "auto" && state !== "manual") fail("VALIDATION_ERROR", "state");
+      if (state === "auto" && reason !== null) fail("VALIDATION_ERROR", "reason not allowed for auto");
+      const checked = state === "manual" ? checkReason(reason ?? "") : null;
+      if (key) key.last_used_at = new Date().toISOString();
+      return issueToken(
+        key?.storeId ?? "demo",
+        state,
+        checked,
+        { kind: "key", label: key?.label ?? "데모 기기" },
+        storeKey === "short" ? SHORT_TTL_SEC : TOKEN_TTL_SEC,
+      );
     }, signal),
 
   getQrTokenState: (storeKey, id, signal) =>
@@ -260,8 +380,7 @@ export const mockApi: Api = {
       requireStoreKey(storeKey);
       const t = st().tokens.get(id);
       if (!t) fail("TOKEN_INVALID");
-      const status = t.claimedAt !== null ? "claimed" : Date.now() >= t.expiresAt ? "expired" : "issued";
-      return { id, status, claimed_at: t.claimedAt === null ? null : new Date(t.claimedAt).toISOString() };
+      return { id, ...tokenStatus(t) };
     }, signal, 120),
 
   me: (signal) => delay(() => requireLogin(), signal, 150),
@@ -320,6 +439,89 @@ export const mockApi: Api = {
           .map((id) => ({ store: storeRef(id), promo_text: STORES[id]!.promo_text! })),
       signal,
     ),
+
+  adminStores: (signal) =>
+    delay(
+      () => [...(st().owners.get(currentUser().id) ?? [])].map((id) => ({ store: storeRef(id), role: "owner" as const })),
+      signal,
+    ),
+
+  adminKeys: (publicId, signal) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      return st()
+        .keys.filter((k) => k.storeId === storeId)
+        .map(({ id, label, created_at, revoked_at, last_used_at }) => ({ id, label, created_at, revoked_at, last_used_at }));
+    }, signal),
+
+  adminCreateKey: (publicId, label) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const name = label.trim();
+      if (!name) fail("VALIDATION_ERROR", "label");
+      const secret = `sk_mock_${randomToken(24)}`;
+      const key: MockKey = {
+        storeId,
+        secret,
+        id: randomToken(9),
+        label: name,
+        created_at: new Date().toISOString(),
+        revoked_at: null,
+        last_used_at: null,
+      };
+      st().keys.push(key);
+      return { id: key.id, label: key.label, key: secret };
+    }),
+
+  adminRevokeKey: (publicId, keyId) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const key = st().keys.find((k) => k.id === keyId && k.storeId === storeId);
+      if (!key) fail("NOT_FOUND", "not found");
+      key.revoked_at ??= new Date().toISOString(); // idempotent
+    }),
+
+  adminIssueQr: (publicId, reason) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const label = currentUser().nickname ?? "점주";
+      return issueToken(storeId, "manual", checkReason(reason), { kind: "user", label }, TOKEN_TTL_SEC);
+    }),
+
+  adminQrLog: (publicId, query, signal) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const all = [...st().tokens.values()].filter((t) => t.storeId === storeId).sort((a, b) => b.createdAt - a.createdAt);
+      let from = 0;
+      if (query.before !== undefined) {
+        const i = all.findIndex((t) => t.id === query.before);
+        if (i < 0) fail("VALIDATION_ERROR", "before");
+        from = i + 1;
+      }
+      return all.slice(from, from + (query.limit ?? 50)).map((t) => ({
+        id: t.id,
+        state: t.state,
+        reason: t.reason,
+        issued_by: t.issuedBy,
+        created_at: new Date(t.createdAt).toISOString(),
+        ...tokenStatus(t),
+      }));
+    }, signal, 150),
+
+  adminStats: (publicId, days, signal) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const since = Date.now() - days * DAY;
+      const issued = { auto: 0, manual: 0 };
+      const claimed = { auto: 0, manual: 0 };
+      for (const t of st().tokens.values()) {
+        if (t.storeId !== storeId || t.createdAt < since) continue;
+        issued[t.state] += 1;
+        if (t.claimedAt !== null) claimed[t.state] += 1;
+      }
+      const coupons_issued = st().couponLog.filter((c) => c.storeId === storeId && c.at >= since).length;
+      return { days, issued, claimed, coupons_issued };
+    }, signal),
 };
 
 /** Mock-only: stands in for the Kakao OAuth round trip. */
@@ -332,4 +534,10 @@ export function mockSimulateScan(id: string): void {
   const t = st().tokens.get(id);
   if (!t || t.claimedAt !== null || Date.now() >= t.expiresAt) return;
   t.claimedAt = Date.now();
+}
+
+/** Mock-only: the operator removed the logged-in user from this store. */
+export function mockRevokeMembership(publicId: string): void {
+  const owned = st().owners.get(currentUser().id);
+  for (const id of owned ?? []) if (STORES[id]!.public_id === publicId) owned!.delete(id);
 }

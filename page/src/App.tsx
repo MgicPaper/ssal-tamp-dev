@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from "react-router";
 import { Layout } from "./components/Layout";
+import { AdminPage } from "./pages/AdminPage";
 import { ClaimPage } from "./pages/ClaimPage";
 import { HomePage } from "./pages/HomePage";
 import { NotFoundPage } from "./pages/NotFoundPage";
@@ -13,6 +14,7 @@ export function App() {
           <Route index element={<HomePage />} />
           <Route path="c/:token" element={<ClaimPage />} />
           <Route path="store" element={<StorePage />} />
+          <Route path="admin" element={<AdminPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

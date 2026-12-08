@@ -13,6 +13,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "OAUTH_STATE_INVALID",
   "KAKAO_LOGIN_FAILED",
   "KAKAO_NOT_CONFIGURED",
+  "NOT_FOUND",
 ]);
 
 /** `Retry-After` is either delta-seconds or an HTTP-date. */
@@ -28,6 +29,7 @@ function parseRetryAfter(value: string | null): number | null {
 function fallbackCode(status: number): ErrorCode {
   if (status === 401) return "UNAUTHORIZED";
   if (status === 403) return "CSRF_REJECTED";
+  if (status === 404) return "NOT_FOUND";
   if (status === 422) return "VALIDATION_ERROR";
   if (status === 429) return "RATE_LIMITED";
   return "UNKNOWN";
@@ -91,11 +93,11 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 const seg = encodeURIComponent;
 
 export const httpApi: Api = {
-  issueQrToken: (storeKey, signal) =>
-    request("/api/store/qr-tokens", {
+  issueQrToken: (storeKey, state, reason, signal) =>
+    request(`/api/store/qr-tokens?state=${state}`, {
       method: "POST",
       headers: { "X-Store-Key": storeKey },
-      body: { type: "accumulate", count: 1 },
+      body: state === "manual" ? { type: "accumulate", count: 1, reason } : { type: "accumulate", count: 1 },
       signal,
     }),
   getQrTokenState: (storeKey, id, signal) =>
@@ -117,6 +119,23 @@ export const httpApi: Api = {
       return false; // 404 (not a dev server) or any failure: hide dev login silently.
     }
   },
+  adminStores: (signal) => request("/api/admin/stores", { signal }),
+  adminKeys: (publicId, signal) => request(`/api/admin/stores/${seg(publicId)}/keys`, { signal }),
+  adminCreateKey: (publicId, label) =>
+    request(`/api/admin/stores/${seg(publicId)}/keys`, { method: "POST", body: { label } }),
+  adminRevokeKey: (publicId, keyId) =>
+    request(`/api/admin/stores/${seg(publicId)}/keys/${seg(keyId)}/revoke`, { method: "POST" }),
+  adminIssueQr: (publicId, reason) =>
+    request(`/api/admin/stores/${seg(publicId)}/qr-tokens`, { method: "POST", body: { reason } }),
+  adminQrLog: (publicId, query, signal) => {
+    const qs = new URLSearchParams();
+    if (query.limit !== undefined) qs.set("limit", String(query.limit));
+    if (query.before !== undefined) qs.set("before", query.before);
+    const q = qs.toString();
+    return request(`/api/admin/stores/${seg(publicId)}/qr-tokens${q ? `?${q}` : ""}`, { signal });
+  },
+  adminStats: (publicId, days, signal) =>
+    request(`/api/admin/stores/${seg(publicId)}/stats?days=${encodeURIComponent(String(days))}`, { signal }),
   devLogin: (kakaoId, nickname) =>
     request("/api/auth/dev/login", { method: "POST", body: { kakao_id: kakaoId, nickname } }),
 };

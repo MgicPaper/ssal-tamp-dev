@@ -8,13 +8,65 @@ export interface StoreRef {
 
 export type QrTokenStatus = "issued" | "claimed" | "expired";
 
+/** How a QR was issued: `auto` = device reported automatic, `manual` = person with a reason. */
+export type QrState = "auto" | "manual";
+
 export interface QrTokenIssued {
   id: string;
   url: string;
   expires_at: string;
   /** Count down from this, starting when the response arrives (avoids client clock skew). */
   ttl_seconds: number;
+  state: QrState;
 }
+
+export type StoreRole = "owner" | "staff";
+
+export interface AdminStore {
+  store: StoreRef;
+  role: StoreRole;
+}
+
+export interface DeviceKey {
+  id: string;
+  label: string;
+  created_at: string;
+  revoked_at: string | null;
+  last_used_at: string | null;
+}
+
+/** `key` is the plaintext device key, returned exactly once. Never persist it. */
+export interface CreatedDeviceKey {
+  id: string;
+  label: string;
+  key: string;
+}
+
+export interface IssuanceRecord {
+  id: string;
+  state: QrState;
+  reason: string | null;
+  issued_by: { kind: "key" | "user"; label: string };
+  created_at: string;
+  status: QrTokenStatus;
+  claimed_at: string | null;
+}
+
+export interface StoreStats {
+  days: number;
+  issued: { auto: number; manual: number };
+  claimed: { auto: number; manual: number };
+  coupons_issued: number;
+}
+
+export interface QrLogQuery {
+  limit?: number;
+  /** id of the oldest record already shown (pagination, newest first). */
+  before?: string;
+}
+
+/** Manual issuance reason: 1..200 chars after trimming (contract 3-1). */
+export const REASON_MAX = 200;
 
 export interface QrTokenState {
   id: string;
@@ -77,6 +129,7 @@ export type ErrorCode =
   | "OAUTH_STATE_INVALID"
   | "KAKAO_LOGIN_FAILED"
   | "KAKAO_NOT_CONFIGURED"
+  | "NOT_FOUND"
   // client-side only:
   | "NETWORK"
   | "UNKNOWN";
@@ -106,7 +159,8 @@ export class ApiError extends Error {
 
 /** The surface both the real HTTP client and the mock implement. */
 export interface Api {
-  issueQrToken(storeKey: string, signal?: AbortSignal): Promise<QrTokenIssued>;
+  /** `reason` is sent only for `manual` (contract: auto + reason is a VALIDATION_ERROR). */
+  issueQrToken(storeKey: string, state: QrState, reason: string | null, signal?: AbortSignal): Promise<QrTokenIssued>;
   getQrTokenState(storeKey: string, id: string, signal?: AbortSignal): Promise<QrTokenState>;
   me(signal?: AbortSignal): Promise<Me>;
   logout(): Promise<void>;
@@ -121,4 +175,13 @@ export interface Api {
   devLoginStatus(signal?: AbortSignal): Promise<boolean>;
   /** `POST /api/auth/dev/login` (dev only): sets the session cookie like a Kakao login. */
   devLogin(kakaoId: string, nickname: string | null): Promise<Me>;
+
+  // Owner admin (/api/admin/*): session + owner membership; non-member store -> 404 NOT_FOUND.
+  adminStores(signal?: AbortSignal): Promise<AdminStore[]>;
+  adminKeys(publicId: string, signal?: AbortSignal): Promise<DeviceKey[]>;
+  adminCreateKey(publicId: string, label: string): Promise<CreatedDeviceKey>;
+  adminRevokeKey(publicId: string, keyId: string): Promise<void>;
+  adminIssueQr(publicId: string, reason: string): Promise<QrTokenIssued>;
+  adminQrLog(publicId: string, query: QrLogQuery, signal?: AbortSignal): Promise<IssuanceRecord[]>;
+  adminStats(publicId: string, days: number, signal?: AbortSignal): Promise<StoreStats>;
 }
