@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, isLoginErrorCode, type Coupon, type CouponStatus, type Me, type Promotion, type StampCard } from "../api";
 import { DevLoginPanel } from "../components/DevLoginPanel";
 import { KakaoLoginButton } from "../components/KakaoLoginButton";
@@ -24,6 +24,7 @@ export function HomePage() {
   const [cards, setCards] = useState<Load<StampCard[]>>({ state: "loading" });
   const [coupons, setCoupons] = useState<Load<Coupon[]>>({ state: "loading" });
   const [reload, setReload] = useState(0);
+  const [isMember, setIsMember] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -55,11 +56,17 @@ export function HomePage() {
   useEffect(() => {
     const ac = new AbortController();
     setSession({ state: "loading" });
+    setIsMember(false);
     api.me(ac.signal).then(
       (me) => {
         setSession({ state: "user", me });
         setCards({ state: "loading" });
         setCoupons({ state: "loading" });
+        // Optional link: any failure just leaves it hidden.
+        api.adminStores(ac.signal).then(
+          (stores) => setIsMember(stores.length > 0),
+          () => {},
+        );
         api.stampCards(ac.signal).then(
           (data) => setCards({ state: "ok", data }),
           (e: unknown) => !isAbort(e) && setCards({ state: "error", message: errorMessage(e) }),
@@ -140,6 +147,14 @@ export function HomePage() {
               {loggingOut ? "로그아웃 중…" : "로그아웃"}
             </button>
           </div>
+
+          {isMember && (
+            <p>
+              <Link to="/admin" className="text-link">
+                점주 관리
+              </Link>
+            </p>
+          )}
 
           <section aria-labelledby="cards-h">
             <h2 id="cards-h">내 스탬프 카드</h2>

@@ -1,0 +1,107 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, type IssuanceRecord, type QrTokenStatus } from "../../api";
+import { formatDate, isAbort } from "../../lib/messages";
+import { formErrorMessage } from "../../lib/reason";
+import { LiveStatus } from "../LiveStatus";
+import { StateBadge } from "../StateBadge";
+import type { PanelProps } from "./types";
+
+const PAGE_SIZE = 20;
+
+const STATUS_LABEL: Record<QrTokenStatus, string> = { issued: "대기 중", claimed: "적립 완료", expired: "만료" };
+
+export function LogPanel({ publicId, onAccessError }: PanelProps) {
+  const [rows, setRows] = useState<IssuanceRecord[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<{ tone: "info" | "error"; text: string }>({ tone: "info", text: "" });
+  const request = useRef<AbortController | null>(null);
+
+  /** Without `before` the list is replaced (first page / refresh). */
+  const load = useCallback(
+    async (before?: string) => {
+      request.current?.abort();
+      const ac = new AbortController();
+      request.current = ac;
+      setLoading(true);
+      setNotice({ tone: "info", text: "" });
+      try {
+        const page = await api.adminQrLog(publicId, { limit: PAGE_SIZE, before }, ac.signal);
+        if (ac.signal.aborted) return;
+        setRows((prev) => (before ? [...prev, ...page] : page));
+        setHasMore(page.length === PAGE_SIZE);
+        if (before) {
+          setNotice({ tone: "info", text: page.length ? `${page.length}건을 더 불러왔어요.` : "더 이상 기록이 없어요." });
+        }
+      } catch (e) {
+        if (isAbort(e) || ac.signal.aborted || onAccessError(e)) return;
+        setNotice({ tone: "error", text: formErrorMessage(e) });
+      } finally {
+        if (request.current === ac) setLoading(false);
+      }
+    },
+    [publicId, onAccessError],
+  );
+
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, [load]);
+
+  return (
+    <div>
+      <button type="button" className="btn btn-secondary btn-small" onClick={() => void load()} disabled={loading}>
+        새로고침
+      </button>
+      <LiveStatus tone={notice.tone}>{notice.text}</LiveStatus>
+      {loading && <p className="hint">불러오는 중…</p>}
+      {!loading && rows.length === 0 && notice.tone !== "error" && <p className="hint">발급 기록이 없어요.</p>}
+
+      {rows.length > 0 && (
+        // Focusable so keyboard users can scroll the table sideways on narrow screens.
+        <div className="table-wrap" role="region" aria-label="발급 기록 표" tabIndex={0}>
+          <table>
+            <caption className="sr-only">QR 발급 기록, 최신순</caption>
+            <thead>
+              <tr>
+                <th scope="col">방식</th>
+                <th scope="col">사유</th>
+                <th scope="col">발급자</th>
+                <th scope="col">발급 시각</th>
+                <th scope="col">상태</th>
+                <th scope="col">적립 시각</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <StateBadge state={r.state} />
+                  </td>
+                  <td className="cell-reason">{r.reason ?? "—"}</td>
+                  <td>
+                    {r.issued_by.kind === "key" ? "기기" : "점주"} · {r.issued_by.label}
+                  </td>
+                  <td>{formatDate(r.created_at)}</td>
+                  <td>{STATUS_LABEL[r.status] ?? r.status}</td>
+                  <td>{r.claimed_at ? formatDate(r.claimed_at) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {hasMore && (
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => void load(rows[rows.length - 1]?.id)}
+          disabled={loading}
+        >
+          더 보기
+        </button>
+      )}
+    </div>
+  );
+}

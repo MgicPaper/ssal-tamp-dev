@@ -1,6 +1,6 @@
 # ssal-tamp web
 
-Customer SPA (`/`, `/c/:token`) and store demo page (`/store`). Vite + React + TypeScript.
+Customer SPA (`/`, `/c/:token`), store device demo page (`/store`) and owner admin (`/admin`). Vite + React + TypeScript.
 Coded against the API contract in `../ARCHITECTURE.md` section 3-1.
 
 ```sh
@@ -29,6 +29,14 @@ The mock is tree-shaken out of normal builds.
 - `/store`: any non-empty key works; `invalid` returns `STORE_KEY_INVALID`, `short` issues a 20 s QR to demo expiry.
   The countdown runs from `ttl_seconds` on a monotonic clock, not from `expires_at`.
   The "(모의) 손님이 스캔한 것으로 처리" button marks the QR as claimed so polling shows "적립 완료".
+  Choose 자동 or 수동 (사유 required); the choice is remembered in memory until reload.
+- `/admin`: go there from the home "점주 관리" link or open `/admin` and log in.
+  - Owner: the Kakao button ("데모 손님") owns two stores, with device keys, 64 + 6 issuance records
+    (both states, "더 보기" on the first store) and stats.
+  - Non-owner: any dev login ("테스트 손님 A") has an empty list and sees their own id to copy.
+  - 404: "(모의) 이 매장 권한 해제" drops the membership; the next request (open another tab such as
+    발급 기록) returns to the list with "접근 권한이 없는 매장".
+  - A key created here works on `/store` (client-side navigation only) and fails there once revoked.
 
 - Users: data is per user. The Kakao button logs in the seeded "데모 손님" (3 + 7 stamps).
 - Dev login: shown on `/` and `/c/:token` because the mock's `GET /api/auth/dev/status` answers
@@ -52,4 +60,5 @@ as the dev-server proxy target.
 - No auth state in `localStorage` (enforced by an ESLint rule). Session is the backend's HttpOnly cookie;
   every fetch is same-origin with `credentials: "same-origin"`.
 - The store key is kept in React state only and is never persisted.
+- A newly created device key is held in component state until closed and is never persisted.
 - `<meta name="referrer" content="no-referrer">` keeps `/c/<token>` out of Referer headers.
