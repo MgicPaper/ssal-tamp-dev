@@ -17,6 +17,8 @@ type TabId = (typeof TABS)[number]["id"];
 /** Tabbed management of one store. Mount with `key={publicId}` so state never leaks across stores. */
 export function StoreAdmin(props: PanelProps) {
   const [active, setActive] = useState<TabId>("keys");
+  // Bumped when a manual QR settles, so an open log reloads once.
+  const [logVersion, setLogVersion] = useState(0);
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const i = TABS.findIndex((t) => t.id === active);
@@ -61,9 +63,9 @@ export function StoreAdmin(props: PanelProps) {
         <div key={t.id} id={`panel-${t.id}`} role="tabpanel" aria-labelledby={`tab-${t.id}`} hidden={active !== t.id}>
           {/* Keys and QR stay mounted so the one-time key and a live QR survive tab switches. */}
           {t.id === "keys" && <KeysPanel {...props} />}
-          {t.id === "qr" && <ManualQrPanel {...props} />}
+          {t.id === "qr" && <ManualQrPanel {...props} onSettled={() => setLogVersion((n) => n + 1)} />}
           {/* Log and stats mount on demand so they are fresh each time. */}
-          {t.id === "log" && active === "log" && <LogPanel {...props} />}
+          {t.id === "log" && active === "log" && <LogPanel {...props} refreshKey={logVersion} />}
           {t.id === "stats" && active === "stats" && <StatsPanel {...props} />}
         </div>
       ))}

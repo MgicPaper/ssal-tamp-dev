@@ -7,11 +7,16 @@ import { LiveStatus } from "../LiveStatus";
 import { ReasonField } from "../ReasonField";
 import type { PanelProps } from "./types";
 
-export function ManualQrPanel({ publicId, onAccessError }: PanelProps) {
+interface Props extends PanelProps {
+  /** The issued QR turned claimed or expired, so its log row changed. */
+  onSettled: () => void;
+}
+
+export function ManualQrPanel({ publicId, onAccessError, onSettled }: Props) {
   const [reason, setReason] = useState("");
   const [issuing, setIssuing] = useState(false);
   const [error, setError] = useState("");
-  const session = useQrSession(onAccessError);
+  const session = useQrSession(onAccessError, onSettled);
 
   async function issue(e: FormEvent) {
     e.preventDefault();
@@ -25,11 +30,7 @@ export function ManualQrPanel({ publicId, onAccessError }: PanelProps) {
     session.clearError();
     try {
       const res = await api.adminIssueQr(publicId, reason.trim());
-      // The owner has no device key, so status comes from the issuance log (newest first).
-      session.start(res, async (signal) => {
-        const rows = await api.adminQrLog(publicId, { limit: 50 }, signal);
-        return rows.find((r) => r.id === res.id) ?? { status: "issued", claimed_at: null };
-      });
+      session.start(res, (signal) => api.adminQrState(publicId, res.id, signal));
       setReason("");
     } catch (err) {
       if (!onAccessError(err)) setError(formErrorMessage(err));

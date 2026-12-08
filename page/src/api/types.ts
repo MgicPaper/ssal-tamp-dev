@@ -68,6 +68,9 @@ export interface QrLogQuery {
 /** Manual issuance reason: 1..200 chars after trimming (contract 3-1). */
 export const REASON_MAX = 200;
 
+/** Device key label: 1..50 chars after trimming (contract 3-1). */
+export const KEY_LABEL_MAX = 50;
+
 export interface QrTokenState {
   id: string;
   status: QrTokenStatus;
@@ -182,6 +185,7 @@ export interface Api {
   adminCreateKey(publicId: string, label: string): Promise<CreatedDeviceKey>;
   adminRevokeKey(publicId: string, keyId: string): Promise<void>;
   adminIssueQr(publicId: string, reason: string): Promise<QrTokenIssued>;
+  adminQrState(publicId: string, id: string, signal?: AbortSignal): Promise<QrTokenState>;
   adminQrLog(publicId: string, query: QrLogQuery, signal?: AbortSignal): Promise<IssuanceRecord[]>;
   adminStats(publicId: string, days: number, signal?: AbortSignal): Promise<StoreStats>;
 }

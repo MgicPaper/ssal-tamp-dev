@@ -22,15 +22,18 @@ function useNow(active: boolean): number {
  * One issued QR on screen: countdown plus status polling until claimed/expired.
  * Polling stops on unmount or when a new QR is started.
  * `onFatal` gets errors after which polling cannot continue.
+ * `onSettled` runs once per QR, when it turns claimed or expired.
  */
-export function useQrSession(onFatal?: (e: unknown) => void) {
+export function useQrSession(onFatal?: (e: unknown) => void, onSettled?: () => void) {
   const [current, setCurrent] = useState<{ qr: QrTokenIssued; check: QrCheck; deadline: number | null } | null>(null);
   const [status, setStatus] = useState<QrTokenStatus | null>(null);
   const [claimedAt, setClaimedAt] = useState<string | null>(null);
   const [pollError, setPollError] = useState("");
   const fatalRef = useRef(onFatal);
+  const settledRef = useRef(onSettled);
   useEffect(() => {
     fatalRef.current = onFatal;
+    settledRef.current = onSettled;
   });
 
   const now = useNow(status === "issued");
@@ -61,6 +64,7 @@ export function useQrSession(onFatal?: (e: unknown) => void) {
         if (s.status !== "issued") {
           setStatus(s.status);
           setClaimedAt(s.claimed_at);
+          settledRef.current?.();
           if (s.status === "claimed") {
             try {
               navigator.vibrate?.(120);
