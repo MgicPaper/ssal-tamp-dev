@@ -1,5 +1,6 @@
 """The Alembic migration must produce exactly the models' schema."""
 
+import io
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,20 @@ def test_upgrade_matches_models(tmp_path: Path) -> None:
     assert tables == set(Base.metadata.tables)
 
     command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+    command.check(cfg)
+
+
+def test_initial_downgrade_drops_no_index_by_itself() -> None:
+    """MySQL refuses to drop an index a foreign key needs (error 1553), which SQLite never
+    notices, so inspect the MySQL SQL of the downgrade (offline mode, no server)."""
+    cfg = _config(Path("unused.db"))
+    cfg.set_main_option("sqlalchemy.url", "mysql+aiomysql://u:p@localhost/db")
+    cfg.output_buffer = io.StringIO()
+    command.downgrade(cfg, "5e4bc4a3c639:base", sql=True)
+    sql = cfg.output_buffer.getvalue()
+    assert "DROP TABLE stamp_logs" in sql
+    assert "DROP INDEX" not in sql
 
 
 PREVIOUS = "a7c1d2e3f4b5"
