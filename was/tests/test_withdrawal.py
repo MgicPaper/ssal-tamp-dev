@@ -12,7 +12,17 @@ from ssal_tamp.auth.session_service import SESSION_COOKIE_NAME
 from ssal_tamp.auth.withdrawal import kakao_ref
 from ssal_tamp.core.config import get_settings, is_private_network_url
 from ssal_tamp.core.security import generate_token, hash_token
-from ssal_tamp.models import Coupon, QrToken, Session, StampCard, StampLog, Store, User
+from ssal_tamp.models import (
+    Coupon,
+    QrToken,
+    Session,
+    StampCard,
+    StampLog,
+    Store,
+    StoreKey,
+    StoreMember,
+    User,
+)
 from ssal_tamp.models.base import utcnow
 from tests.auth_helpers import SAFE_HEADERS, FakeKakao, build_app, client_for, make_settings
 
@@ -218,6 +228,54 @@ async def test_unlink_skipped_without_admin_key(sessionmaker, kakao, caplog) -> 
     assert "KAKAO_ADMIN_KEY is empty" in caplog.text
     async with sessionmaker() as db:
         assert (await db.get(User, user_id)).deleted_at is not None
+
+
+# ------------------------------------------------------------------ store membership
+
+
+@pytest.mark.parametrize("path", ["self", "webhook"])
+async def test_withdraw_removes_memberships_but_keeps_store_keys(ac, sessionmaker, path) -> None:
+    owner_id = await kakao_login(ac)
+    key = "sk_live_" + generate_token()
+    async with sessionmaker() as db:
+        owned, staffed = Store(name="owned"), Store(name="staffed")
+        other = User(kakao_id="other-owner")
+        db.add_all([owned, staffed, other])
+        await db.flush()
+        db.add(StoreKey(store_id=owned.id, key_hash=hash_token(key)))
+        db.add(StoreMember(user_id=owner_id, store_id=owned.id, role="owner"))
+        db.add(StoreMember(user_id=owner_id, store_id=staffed.id, role="staff"))
+        db.add(StoreMember(user_id=other.id, store_id=owned.id, role="owner"))
+        await db.commit()
+    admin_url = f"/api/admin/stores/{owned.public_id}/keys"
+    assert (await ac.get(admin_url)).status_code == 200
+
+    if path == "self":
+        res = await ac.post("/api/me/withdraw", json={"confirm": True}, headers=SAFE_HEADERS)
+        assert res.status_code == 204
+    else:
+        res = await ac.post(WEBHOOK, data={"user_id": "4242"}, headers=auth())
+        assert res.status_code == 200
+
+    assert await count(sessionmaker, StoreMember, user_id=owner_id) == 0
+    assert await count(sessionmaker, StoreMember, user_id=other.id) == 1
+    async with sessionmaker() as db:
+        row = await db.scalar(select(StoreKey).where(StoreKey.store_id == owned.id))
+    assert row.revoked_at is None
+
+    res = await ac.post(
+        "/api/store/qr-tokens?state=auto",
+        json={},
+        headers={**SAFE_HEADERS, "X-Store-Key": key},
+    )
+    assert res.status_code == 201, res.text
+
+    new_id = await kakao_login(ac)
+    assert new_id != owner_id
+    res = await ac.get(admin_url)
+    assert res.status_code == 404
+    assert res.json()["error"]["code"] == "NOT_FOUND"
+    assert (await ac.get("/api/admin/stores")).json() == []
 
 
 # ------------------------------------------------------------------ unlink webhook

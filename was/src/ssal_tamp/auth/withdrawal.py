@@ -1,8 +1,9 @@
 """Account withdrawal (ARCHITECTURE.md 3-1, I2 option B).
 
 Withdrawal is irreversible. In one transaction the user's sessions are revoked, their
-stamp cards and coupons are deleted, `kakao_id` is replaced with a non-identifying
-tombstone, `nickname` is cleared and `deleted_at` is set. `stamp_logs` and
+stamp cards, coupons and store memberships are deleted, `kakao_id` is replaced with a
+non-identifying tombstone, `nickname` is cleared and `deleted_at` is set. Store keys are
+store assets and keep working. `stamp_logs` and
 `qr_tokens.used_by` keep pointing at the (now anonymous) tombstone user for store
 statistics. Because the real Kakao id is gone, a later login with the same Kakao account
 creates a brand-new user that starts from zero.
@@ -17,7 +18,7 @@ import uuid
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ssal_tamp.models import Coupon, Session, StampCard, User
+from ssal_tamp.models import Coupon, Session, StampCard, StoreMember, User
 from ssal_tamp.models.base import utcnow
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ async def scrub_user(db: AsyncSession, user: User) -> None:
     )
     await db.execute(delete(StampCard).where(StampCard.user_id == user.id))
     await db.execute(delete(Coupon).where(Coupon.user_id == user.id))
+    await db.execute(delete(StoreMember).where(StoreMember.user_id == user.id))
     user.kakao_id = tombstone_kakao_id()
     user.nickname = None
     user.deleted_at = user.deleted_at or now
