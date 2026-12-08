@@ -14,6 +14,7 @@ from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.models import QrToken, Store
 from ssal_tamp.models.base import utcnow
 from ssal_tamp.schemas.customer import TOKEN_PATTERN
+from ssal_tamp.schemas.store import QrTokenCreateResponse, QrTokenStatusResponse
 
 _TOKEN_RE = re.compile(TOKEN_PATTERN)
 
@@ -79,9 +80,19 @@ async def count_recent(
 
 
 async def issue_token(
-    db: AsyncSession, store: Store, settings: Settings, *, type_: str, count: int
+    db: AsyncSession,
+    store: Store,
+    settings: Settings,
+    *,
+    type_: str,
+    count: int,
+    state: str,
+    reason: str | None = None,
+    issued_by_key_id: int | None = None,
+    issued_by_user_id: str | None = None,
 ) -> IssuedToken:
-    """Create a token for `store`. Enforces the per-store hourly issuance cap atomically
+    """Create a token for `store`. Every issuance path goes through here, so they share
+    one cap and all leave an audit record. Enforces the per-store hourly issuance cap atomically
     (per-store lock around COUNT + INSERT). Commits. The plaintext token only ever
     appears in the returned URL."""
     store_id = store.id
@@ -109,11 +120,31 @@ async def issue_token(
         count=count,
         expires_at=now + timedelta(seconds=settings.qr_token_ttl_seconds),
         created_at=now,
+        state=state,
+        reason=reason,
+        issued_by_key_id=issued_by_key_id,
+        issued_by_user_id=issued_by_user_id,
     )
     db.add(row)
     await db.commit()
     url = f"{settings.public_base_url.rstrip('/')}/c/{plaintext}"
     return IssuedToken(row=row, url=url)
+
+
+def created_response(issued: IssuedToken, settings: Settings) -> QrTokenCreateResponse:
+    return QrTokenCreateResponse(
+        id=issued.row.id,
+        url=issued.url,
+        expires_at=issued.row.expires_at,
+        ttl_seconds=settings.qr_token_ttl_seconds,
+        state=issued.row.state,
+    )
+
+
+def status_response(token: QrToken) -> QrTokenStatusResponse:
+    return QrTokenStatusResponse(
+        id=token.id, status=token_status(token, utcnow()), claimed_at=token.used_at
+    )
 
 
 async def get_store_token(db: AsyncSession, store: Store, token_id: str) -> QrToken:

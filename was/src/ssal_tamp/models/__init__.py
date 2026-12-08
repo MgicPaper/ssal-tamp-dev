@@ -5,7 +5,7 @@ from ssal_tamp.models.coupon import Coupon
 from ssal_tamp.models.qr_token import QrToken
 from ssal_tamp.models.session import Session
 from ssal_tamp.models.stamp import StampCard, StampLog
-from ssal_tamp.models.store import Store, StoreKey
+from ssal_tamp.models.store import Store, StoreKey, StoreMember
 from ssal_tamp.models.user import User
 
 __all__ = [
@@ -17,5 +17,6 @@ __all__ = [
     "StampLog",
     "Store",
     "StoreKey",
+    "StoreMember",
     "User",
 ]

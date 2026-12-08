@@ -5,6 +5,7 @@ import logging
 import uvicorn
 from fastapi import FastAPI
 
+from ssal_tamp.admin.router import router as admin_router
 from ssal_tamp.auth.router import account_router, dev_router
 from ssal_tamp.auth.router import router as auth_router
 from ssal_tamp.core.config import get_settings
@@ -42,6 +43,7 @@ def create_app() -> FastAPI:
         stamps_router,
         me_router,
         public_router,
+        admin_router,
     ):
         app.include_router(router)
     if settings.dev_login_active:
