@@ -50,6 +50,16 @@ export interface IssuanceRecord {
   created_at: string;
   status: QrTokenStatus;
   claimed_at: string | null;
+  claimed_by: Claimer | null;
+}
+
+/** The customer who claimed, as a per-store anonymous code (never a nickname or user id). */
+export interface Claimer {
+  code: string;
+  /** Manual stamps this customer got here in the 7 days up to this claim, itself included. */
+  manual_claims_7d: number;
+  /** The server decides the threshold. */
+  repeat_warning: boolean;
 }
 
 export interface StoreStats {

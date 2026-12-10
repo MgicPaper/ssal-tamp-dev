@@ -574,6 +574,17 @@ select {
 }
 
 /* Owner admin */
+.customer-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: nowrap;
+}
+
+.repeat-warning {
+  display: block;
+  color: var(--error);
+  white-space: nowrap;
+}
+
 .container:has(.admin) {
   max-width: 880px;
 }

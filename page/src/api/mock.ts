@@ -106,6 +106,8 @@ interface MockToken {
   createdAt: number;
   expiresAt: number;
   claimedAt: number | null;
+  /** Anonymous code of whoever claimed it. */
+  claimedBy: string | null;
   state: QrState;
   reason: string | null;
   issuedBy: IssuanceRecord["issued_by"];
@@ -150,6 +152,8 @@ function seedTokens(storeId: keyof typeof STORES, count: number, spacingMs: numb
       createdAt,
       expiresAt: createdAt + TOKEN_TTL_SEC * 1000,
       claimedAt: i % 5 === 3 ? null : createdAt + MIN,
+      // One customer takes every manual stamp, so the repeat warning shows up.
+      claimedBy: i % 5 === 3 ? null : manual ? "7KQ2MD" : ["M4XW9A", "R8TCE3", "B2NHV6"][i % 3]!,
       state: manual ? "manual" : "auto",
       reason: manual ? reasons[i % reasons.length]! : null,
       issuedBy: manual && i % 8 === 1 ? { kind: "user", label: "데모 손님" } : { kind: "key", label: "카운터 태블릿" },
@@ -287,6 +291,7 @@ function issueToken(
     createdAt: now,
     expiresAt: now + ttl * 1000,
     claimedAt: null,
+    claimedBy: null,
     state,
     reason,
     issuedBy,
@@ -304,6 +309,27 @@ function issueToken(
 function tokenStatus(t: MockToken): { status: QrTokenStatus; claimed_at: string | null } {
   const status = t.claimedAt !== null ? "claimed" : Date.now() >= t.expiresAt ? "expired" : "issued";
   return { status, claimed_at: t.claimedAt === null ? null : new Date(t.claimedAt).toISOString() };
+}
+
+/** A fixed-looking code per mock user (the server derives it with an HMAC per store). */
+function mockCode(userId: string): string {
+  return `MCK${userId.replace(/\D/g, "").padStart(3, "A")}`;
+}
+
+/** Contract: manual stamps by the same customer in the 7 days up to this claim; warns from 3. */
+function claimerOf(t: MockToken): IssuanceRecord["claimed_by"] {
+  const { claimedAt, claimedBy } = t;
+  if (claimedAt === null || claimedBy === null) return null;
+  const n = [...st().tokens.values()].filter(
+    (o) =>
+      o.storeId === t.storeId &&
+      o.state === "manual" &&
+      o.claimedBy === claimedBy &&
+      o.claimedAt !== null &&
+      o.claimedAt <= claimedAt &&
+      o.claimedAt > claimedAt - 7 * DAY,
+  ).length;
+  return { code: claimedBy, manual_claims_7d: n, repeat_warning: t.state === "manual" && n >= 3 };
 }
 
 /** Session + owner membership; anything else about the store is hidden behind 404. */
@@ -338,7 +364,10 @@ function doClaim(token: string): ClaimResult {
   const issued = findIssued(token);
   const storeId: keyof typeof STORES = issued?.storeId ?? "demo";
   const store = STORES[storeId]!;
-  if (issued) issued.claimedAt = Date.now();
+  if (issued) {
+    issued.claimedAt = Date.now();
+    issued.claimedBy = mockCode(user.id);
+  }
   st().consumed.set(token, { userId: user.id, storeId });
 
   let count = (user.cards.get(storeId) ?? 0) + 1;
@@ -517,6 +546,7 @@ export const mockApi: Api = {
         issued_by: t.issuedBy,
         created_at: new Date(t.createdAt).toISOString(),
         ...tokenStatus(t),
+        claimed_by: claimerOf(t),
       }));
     }, signal, 150),
 
@@ -546,6 +576,7 @@ export function mockSimulateScan(id: string): void {
   const t = st().tokens.get(id);
   if (!t || t.claimedAt !== null || Date.now() >= t.expiresAt) return;
   t.claimedAt = Date.now();
+  t.claimedBy = "R8TCE3";
 }
 
 /** Mock-only: the operator removed the logged-in user from this store. */

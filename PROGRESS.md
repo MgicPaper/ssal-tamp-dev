@@ -1,13 +1,13 @@
 # 진행 상황
 
-> 최종 갱신: 2026-12-08 · 기준 커밋: `main` (이 문서를 추가한 커밋)
+> 최종 갱신: 2026-12-10 · 기준 커밋: `main` (이 문서를 추가한 커밋)
 > 설계·API 계약의 기준 문서는 [`ARCHITECTURE.md`](ARCHITECTURE.md), 실행 방법은 [`README.md`](README.md), 개발 DB는 [`DB/README.md`](DB/README.md).
 
 ## 한눈에 보기
 
 | 영역 | 상태 | 검증 |
 |---|---|---|
-| 백엔드 (`was/`, FastAPI) | ✅ 데모 범위 완료 | pytest 353개 통과, ruff clean |
+| 백엔드 (`was/`, FastAPI) | ✅ 데모 범위 완료 | pytest 358개 통과, ruff clean |
 | 프론트엔드 (`page/`, React) | ✅ 데모 범위 완료 | typecheck · lint · build 통과, mock 브라우저 검사 |
 | 배포 (`deploy/`, nginx + compose) | ✅ dev / LAN / tunnel / prod 구성 | smoke test 통과 (LAN, tunnel) |
 | 개발 DB (`DB/`, MySQL 8.4) | ✅ `ssaltamp-mysql` 운영 중 | 마이그레이션 up/down/up + `alembic check` |
@@ -27,6 +27,7 @@
 **매장 / 점주**
 - 일회용 QR 발급(256bit 토큰, 해시 저장, TTL 5분, 단일 사용, 동시 적립 1회 보장, 매장당 시간당 발급 상한)
 - 발급 기록: `?state=auto|manual`, manual은 사유 필수, 발급 주체(기기 키/점주)·발급 시각·적립 시각 기록, `order_ref`(POS 연동용) 자리 확보
+- 반복 수동 적립 경고: 발급 기록에 적립 고객의 매장별 익명 번호 표시, 같은 고객이 7일 안에 수동 적립을 3번 이상 받으면 경고
 - `/store`: 기기용 QR 발급 화면(자동/수동 선택, 적립 완료 폴링)
 - `/admin`: 점주 화면 — 기기 키 발급·폐기, 수동 QR 발급, 발급 기록, 7/30일 통계
 - 점주 등록: 운영자 스크립트 `add_owner` (셀프 가입 없음), `staff` 역할은 정의만
@@ -68,6 +69,9 @@
 - 카카오 연결 끊기 실패 시 재시도 큐 없음(로그만 남김)
 - 쿠폰 삭제(탈퇴)로 통계 `coupons_issued`가 줄어듦(허용)
 - Railway: HSTS 미적용(TLS는 Railway 엣지에서 종료), DB 백업은 Railway 볼륨에만 있음(별도 백업 없음), 기기 키 접두사 `sk_live_`가 Stripe 키 형식과 같아 GitHub 등 비밀값 스캐너에 오탐될 수 있음
+- 개인정보 처리방침 페이지 없음(Railway DB가 싱가포르라 국외 이전 안내도 필요) — 실제 고객을 받기 전 필수
+- 기기 키로 수동 발급하면 발급자가 기기 이름으로만 남아 어느 점원인지 알 수 없음
+- 반복 수동 적립 경고는 탈퇴 후 재가입하거나 여러 계정을 쓰면 피할 수 있음
 
 ## 다음 후보
 
@@ -89,3 +93,4 @@
 | 2026-12-08 | 개발 DB를 `DB/docker-compose.yml`의 `ssaltamp-mysql`(8.4, 127.0.0.1)로 교체, 이전 컨테이너는 `DB/backup/`에 덤프 후 삭제 |
 | 2026-12-08 | 미사용 QR 토큰 90일 보관 |
 | 2026-12-08 | Railway 호스팅: 싱가포르 리전, DB는 `mysql:8.4` 이미지 + 볼륨(비밀번호는 Railway 생성), was는 비공개·web만 공개 |
+| 2026-12-10 | 점주에게는 적립 고객을 닉네임 대신 매장별 익명 번호로만 표시, 7일 내 수동 적립 3번부터 경고(차단은 안 함) |

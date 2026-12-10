@@ -1,5 +1,6 @@
 """QR issuance audit (state/reason), key usage tracking and the owner admin API."""
 
+import re
 from collections.abc import AsyncIterator
 from datetime import timedelta
 
@@ -468,6 +469,7 @@ async def test_issuance_log_entries(ctx: Ctx) -> None:
         "created_at",
         "status",
         "claimed_at",
+        "claimed_by",
     }
     assert [(e["state"], e["reason"], e["issued_by"], e["status"]) for e in entries] == [
         ("manual", "r", {"kind": "user", "label": "점주"}, "issued"),
@@ -475,6 +477,91 @@ async def test_issuance_log_entries(ctx: Ctx) -> None:
         ("auto", None, {"kind": "key", "label": "POS 1"}, "expired"),
     ]
     assert [e["claimed_at"] is None for e in entries] == [True, False, True]
+    assert [e["claimed_by"] is None for e in entries] == [True, False, True]
+
+
+async def test_issuance_log_shows_claimer_only_as_a_per_store_code(ctx: Ctx) -> None:
+    store, key, owner = await owner_world(ctx)
+    other, other_key = await ctx.make_store()
+    await join(ctx, other, owner)
+    alice, bob = await ctx.make_user(), await ctx.make_user()
+    async with ctx.sessionmaker() as s, s.begin():
+        await s.execute(update(Store).values(cooldown_sec=0))
+    for k, user in ((key, alice), (key, alice), (key, bob), (other_key, alice)):
+        assert (await ctx.claim(token_of(await ctx.issue(k)), as_user=user)).status_code == 200
+
+    res = await ctx.client.get(url(store, "/qr-tokens"))
+    bob_code, *alice_codes = [e["claimed_by"]["code"] for e in res.json()]
+    assert len(set(alice_codes)) == 1 and bob_code != alice_codes[0]
+    assert re.fullmatch(r"[A-HJ-NP-Z2-9]{6}", bob_code)
+    [elsewhere] = (await ctx.client.get(url(other, "/qr-tokens"))).json()
+    assert elsewhere["claimed_by"]["code"] not in alice_codes
+    for user in (alice, bob):
+        assert user.id not in res.text and user.kakao_id not in res.text
+    # Automatic claims count nothing and never warn.
+    assert {(e["claimed_by"]["manual_claims_7d"], e["claimed_by"]["repeat_warning"])
+            for e in res.json()} == {(0, False)}  # fmt: skip
+
+
+async def test_issuance_log_warns_about_repeated_manual_claims(ctx: Ctx) -> None:
+    store, _, owner = await owner_world(ctx)
+    other, _ = await ctx.make_store()
+    alice, bob = await ctx.make_user(), await ctx.make_user()
+    start = utcnow() - timedelta(days=60)
+
+    def claimed(days: float, user: User, state: str = "manual", store_id: int = store.id):
+        at = start + timedelta(days=days)
+        return _token(
+            store_id,
+            issued_by_user_id=owner.id,
+            state=state,
+            reason="r" if state == "manual" else None,
+            created_at=at,
+            used_at=at,
+            used_by=user.id,
+        )
+
+    async with ctx.sessionmaker() as s, s.begin():
+        s.add_all(
+            [
+                claimed(0, alice),
+                claimed(1, alice),
+                claimed(2, bob),  # another customer
+                claimed(3, alice, store_id=other.id),  # another store
+                claimed(4, alice, "auto"),
+                claimed(5, alice),  # 3rd within 7 days
+                claimed(6, alice, "auto"),  # counts 3 but is not manual itself
+                claimed(7, alice),  # day 0 is exactly 7 days old: out of the window
+                claimed(30, alice),
+                _token(store.id, issued_by_user_id=owner.id, state="manual", reason="unclaimed"),
+            ]
+        )
+
+    expected = [
+        None,
+        (1, False),
+        (3, True),
+        (3, False),
+        (3, True),
+        (2, False),
+        (1, False),
+        (2, False),
+        (1, False),
+    ]
+
+    def seen(entries: list[dict]) -> list[tuple | None]:
+        return [
+            (c["manual_claims_7d"], c["repeat_warning"]) if (c := e["claimed_by"]) else None
+            for e in entries
+        ]
+
+    entries = (await ctx.client.get(url(store, "/qr-tokens"))).json()
+    assert seen(entries) == expected
+    # Claims outside the requested page still count.
+    page = (
+        await ctx.client.get(url(store, f"/qr-tokens?limit=1&before={entries[3]['id']}"))
+    ).json()
+    assert seen(page) == [(3, True)]
 
 
 async def test_issuance_log_pagination(ctx: Ctx) -> None:

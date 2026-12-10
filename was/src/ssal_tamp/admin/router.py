@@ -20,6 +20,7 @@ from ssal_tamp.models.base import utcnow
 from ssal_tamp.models.qr_token import QR_STATE_MANUAL, QR_TYPE_ACCUMULATE
 from ssal_tamp.schemas import (
     AdminStoreResponse,
+    Claimer,
     ErrorResponse,
     IssuanceLogEntry,
     Issuer,
@@ -33,7 +34,7 @@ from ssal_tamp.schemas import (
     StoreKeyResponse,
     StoreRef,
 )
-from ssal_tamp.services import qr_tokens
+from ssal_tamp.services import claim_audit, qr_tokens
 from ssal_tamp.services.store_keys import new_store_key
 
 # Display names when the issuer has none.
@@ -191,7 +192,8 @@ async def issue_manual_token(
     response_model=list[IssuanceLogEntry],
     summary="QR 발급 기록",
     description="자동·수동 발급 전체 기록, 최신 순. "
-    "발급 주체·사유·적립 여부를 감사용으로 확인한다.",
+    "발급 주체·사유·적립 여부와 적립한 손님의 익명 번호를 감사용으로 확인한다. 같은 손님이 "
+    "수동 적립을 7일 안에 3번 이상 받으면 `claimed_by.repeat_warning`이 `true`다.",
 )
 async def issuance_log(
     limit: int = Query(default=50, ge=1, le=100, description="한 번에 가져올 개수 (1~100)"),
@@ -202,6 +204,7 @@ async def issuance_log(
     ),
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
 ) -> list[IssuanceLogEntry]:
     # Newest first. `before` is the id of the last entry of the previous page.
     query = (
@@ -226,6 +229,8 @@ async def issuance_log(
                 and_(QrToken.created_at == cursor, QrToken.id < before),
             )
         )
+    rows = (await db.execute(query)).all()
+    manual_counts = await claim_audit.manual_claim_counts(db, owned.store, [r[0] for r in rows])
     now = utcnow()
     return [
         IssuanceLogEntry(
@@ -236,8 +241,9 @@ async def issuance_log(
             created_at=token.created_at,
             status=qr_tokens.token_status(token, now),
             claimed_at=token.used_at,
+            claimed_by=_claimer(token, owned.store, settings, manual_counts),
         )
-        for token, key_label, nickname in await db.execute(query)
+        for token, key_label, nickname in rows
     ]
 
 
@@ -263,6 +269,19 @@ def _issuer(token: QrToken, key_label: str | None, nickname: str | None) -> Issu
         return Issuer(kind="user", label=nickname or OWNER_FALLBACK_LABEL)
     # Rows from before the audit columns have no issuer; only device keys could issue then.
     return Issuer(kind="key", label=key_label or KEY_FALLBACK_LABEL)
+
+
+def _claimer(
+    token: QrToken, store: Store, settings: Settings, manual_counts: dict[str, int]
+) -> Claimer | None:
+    if token.id not in manual_counts:  # not claimed
+        return None
+    count = manual_counts[token.id]
+    return Claimer(
+        code=claim_audit.customer_code(settings, store, token.used_by),
+        manual_claims_7d=count,
+        repeat_warning=token.state == QR_STATE_MANUAL and count >= claim_audit.REPEAT_WARN_AT,
+    )
 
 
 @store_router.get(

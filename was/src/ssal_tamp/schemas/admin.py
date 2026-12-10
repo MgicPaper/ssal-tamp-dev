@@ -55,6 +55,23 @@ class Issuer(ApiModel):
     )
 
 
+class Claimer(ApiModel):
+    code: str = Field(
+        description="손님의 매장별 익명 번호. 같은 매장에서는 같은 손님이 항상 같은 번호이고, "
+        "매장이 다르면 번호도 다르다. 닉네임이나 회원 id는 나오지 않는다",
+        examples=["7KQ2MD"],
+    )
+    manual_claims_7d: int = Field(
+        description="이 적립 시점까지 7일 동안 같은 손님이 이 매장에서 받은 수동 적립 수 "
+        "(이 적립 포함)",
+        examples=[3],
+    )
+    repeat_warning: bool = Field(
+        description="수동 적립이면서 `manual_claims_7d`가 3 이상이면 `true`. 확인용 표시이며 "
+        "적립을 막지는 않는다"
+    )
+
+
 class IssuanceLogEntry(ApiModel):
     id: str = Field(description="발급 기록 id. 다음 페이지 조회 시 `before`에 넣는다")
     state: QrState = Field(description="`auto` 자동 발급 / `manual` 수동 발급")
@@ -65,6 +82,7 @@ class IssuanceLogEntry(ApiModel):
         description="`issued` 적립 대기 / `claimed` 적립됨 / `expired` 만료"
     )
     claimed_at: AwareDatetime | None = Field(description="적립 시각. 적립 전이면 `null`")
+    claimed_by: Claimer | None = Field(description="적립한 손님 (익명). 적립 전이면 `null`")
 
 
 class StateCounts(ApiModel):

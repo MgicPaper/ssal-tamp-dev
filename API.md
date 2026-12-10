@@ -350,11 +350,16 @@ QR 토큰으로 적립한다. `/c/:token` 화면이 로그인 확인 후 자동�
     "issued_by": { "kind": "user", "label": "boss" },
     "created_at": "2026-12-08T03:21:00Z",
     "status": "claimed",
-    "claimed_at": "2026-12-08T03:22:10Z"
+    "claimed_at": "2026-12-08T03:22:10Z",
+    "claimed_by": { "code": "7KQ2MD", "manual_claims_7d": 3, "repeat_warning": true }
   }
 ]
 ```
 - `issued_by.kind`: `key` (기기 키, `label`=키 이름) / `user` (점주, `label`=닉네임, 없으면 "점주")
+- `claimed_by`: 적립한 손님. 적립 전이면 `null`
+  - `code`: 매장별 익명 번호. 같은 매장의 같은 손님은 항상 같고, 매장이 다르면 다르다. 닉네임·회원 id는 나오지 않는다
+  - `manual_claims_7d`: 이 적립 시점까지 7일 동안 같은 손님이 이 매장에서 받은 수동 적립 수 (이 적립 포함)
+  - `repeat_warning`: 수동 적립이면서 `manual_claims_7d`가 3 이상이면 `true`. 표시만 하고 적립을 막지는 않는다
 
 ### GET `/api/admin/stores/{public_id}/qr-tokens/{id}`
 
