@@ -292,7 +292,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f DB/comp
 
 Railway project `ssal-tamp` (environment `production`, region Southeast Asia / Singapore),
 deployed from this repo's `main` branch. Public URL:
-**https://web-production-b7d5e617.up.railway.app**
+**https://ssal-tamp.up.railway.app**
 
 | Service | Source | Settings | Public |
 |---|---|---|---|
@@ -319,7 +319,8 @@ their user id from `GET /api/auth/me`). `railway ssh` needs an SSH key registere
 Railway once (`ssh-keygen -t ed25519`, then `railway ssh keys add`):
 
 ```sh
-railway ssh --service was -- python -m ssal_tamp.scripts.add_owner --create-store "가게 이름" --goal 10 --user <user id>
+railway ssh --service was -- python -m ssal_tamp.scripts.add_owner --create-store "가게 이름" --goal 10 --cooldown 30 --user <user id>
+# --cooldown: seconds before the same customer can stamp again at this store (default 600)
 ```
 
 Logs: `railway logs --service web` (masked access log), `railway logs --service was`.
@@ -334,7 +335,7 @@ Settings the backend needs, per environment. Keys go in `deploy/was.env` (gitign
 | Kakao Login > Security > Client Secret (status "enabled") | `KAKAO_CLIENT_SECRET` |
 | App Keys > **Admin key** (server-side only, never in the SPA) | `KAKAO_ADMIN_KEY`. Used to call the unlink API on withdrawal and to verify the unlink webhook (`Authorization: KakaoAK <admin key>`). Set `KAKAO_WEBHOOK_ADMIN_KEY` only if the webhook uses a different primary admin key |
 | App ID (optional) | `KAKAO_APP_ID`; webhook calls for another app are ignored |
-| Kakao Login > **Redirect URI** | Railway: `https://web-production-b7d5e617.up.railway.app/api/auth/kakao/callback`. prod: `https://$SERVER_NAME/api/auth/kakao/callback`. dev: `http://localhost:8080/api/auth/kakao/callback`. LAN mode: `http://<LAN IP>:8080/api/auth/kakao/callback` (re-register when the IP changes). Tunnel mode: `https://<tunnel>/api/auth/kakao/callback`. Up to 10 URIs can be registered side by side |
+| Kakao Login > **Redirect URI** | Railway: `https://ssal-tamp.up.railway.app/api/auth/kakao/callback`. prod: `https://$SERVER_NAME/api/auth/kakao/callback`. dev: `http://localhost:8080/api/auth/kakao/callback`. LAN mode: `http://<LAN IP>:8080/api/auth/kakao/callback` (re-register when the IP changes). Tunnel mode: `https://<tunnel>/api/auth/kakao/callback`. Up to 10 URIs can be registered side by side |
 | Kakao Login > **Unlink webhook URL** (연결 해제 웹훅) | `https://$SERVER_NAME/api/auth/kakao/unlink-webhook`, or `https://<tunnel>/api/auth/kakao/unlink-webhook` to test it locally through the tunnel |
 
 - Whether Kakao accepts a private-IP `http://` Redirect URI for LAN mode must be confirmed

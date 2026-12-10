@@ -13,7 +13,7 @@
 | 개발 DB (`DB/`, MySQL 8.4) | ✅ `ssaltamp-mysql` 운영 중 | 마이그레이션 up/down/up + `alembic check` |
 | 실기기 테스트 | ✅ 휴대폰 → 카카오 로그인 → 자동 적립 성공 | 2026-12-08 |
 | 보안 검토 | ✅ critical/high 0건, 발견 항목 모두 반영 | 별도 리뷰 + PoC 26개 |
-| Railway 호스팅 | ✅ https://web-production-b7d5e617.up.railway.app (싱가포르) | 공개 점검: health, SPA, CSRF, 보안 헤더, rate limit, 실제 IP, prod에서 docs·dev 로그인 404, cleanup 크론 1회 실행 |
+| Railway 호스팅 | ✅ https://ssal-tamp.up.railway.app (싱가포르) | 공개 점검: health, SPA, CSRF, 보안 헤더, rate limit, 실제 IP, prod에서 docs·dev 로그인 404, cleanup 크론 1회 실행 |
 | API 문서 | ✅ `API.md` + Swagger 설명(dev `/api/docs`) | 모든 API·필드 설명 |
 
 ## 완료된 기능
@@ -50,7 +50,7 @@
 
 ## 사용자 측 남은 설정
 
-- [ ] 카카오 콘솔에 Railway 주소 등록: Redirect URI `https://web-production-b7d5e617.up.railway.app/api/auth/kakao/callback`, 플랫폼 > Web 사이트 도메인 `https://web-production-b7d5e617.up.railway.app`
+- [ ] 카카오 콘솔에 Railway 주소 등록: Redirect URI `https://ssal-tamp.up.railway.app/api/auth/kakao/callback`, 플랫폼 > Web 사이트 도메인 `https://ssal-tamp.up.railway.app`
 - [ ] Railway에 점주 등록하려면 SSH 키 1회 등록(`ssh-keygen -t ed25519` → `railway ssh keys add`) 후 `add_owner` 실행 (Railway DB는 비어 있음, 매장 0개)
 - [ ] 카카오 콘솔 **동의항목 > 닉네임** 설정 (현재 카카오 가입자의 닉네임이 비어 있음, 설정 후 탈퇴·재로그인해야 반영)
 - [ ] `KAKAO_ADMIN_KEY` (탈퇴 시 카카오 연결 끊기, 웹훅 검증) — 없으면 연결 끊기만 건너뜀

@@ -59,6 +59,18 @@ async def test_create_store_with_owner_is_idempotent(
     assert await _members(sessionmaker) == [(user_id, "owner")]
 
 
+async def test_create_store_cooldown(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    user_id = await _user(sessionmaker, "1")
+    out = await script.create_owned_store(
+        sessionmaker, name="발표 카페", goal=3, user_id=user_id, cooldown=30
+    )
+    assert "cooldown=30s" in out
+    await script.create_owned_store(sessionmaker, name="기본 카페", goal=3, user_id=user_id)
+    async with sessionmaker() as s:
+        rows = dict((await s.execute(select(Store.name, Store.cooldown_sec))).all())
+    assert rows == {"발표 카페": 30, "기본 카페": 600}
+
+
 async def test_unknown_or_withdrawn_targets_change_nothing(
     sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -91,6 +103,8 @@ async def test_seed_can_attach_an_owner(sessionmaker: async_sessionmaker[AsyncSe
         ["--create-store", "  ", "--user", "u"],
         ["--create-store", "n" * 101, "--user", "u"],
         ["--create-store", "n", "--goal", "0", "--user", "u"],
+        ["--store", "p", "--cooldown", "30", "--user", "u"],
+        ["--create-store", "n", "--cooldown", "-1", "--user", "u"],
     ],
 )
 def test_add_owner_argument_errors(argv: list[str], capsys: pytest.CaptureFixture) -> None:
