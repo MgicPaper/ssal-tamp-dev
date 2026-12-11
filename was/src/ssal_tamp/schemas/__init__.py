@@ -2,6 +2,7 @@
 
 from ssal_tamp.schemas.admin import (
     AdminStoreResponse,
+    Claimer,
     IssuanceLogEntry,
     Issuer,
     ManualQrTokenRequest,
@@ -10,6 +11,9 @@ from ssal_tamp.schemas.admin import (
     StoreKeyCreateRequest,
     StoreKeyCreateResponse,
     StoreKeyResponse,
+    StoreSettings,
+    StoreSettingsUpdate,
+    StoreTransferRequest,
 )
 from ssal_tamp.schemas.auth import MeResponse
 from ssal_tamp.schemas.common import (
@@ -36,6 +40,7 @@ __all__ = [
     "AdminStoreResponse",
     "ClaimRequest",
     "ClaimResponse",
+    "Claimer",
     "CouponResponse",
     "ErrorDetail",
     "ErrorResponse",
@@ -57,4 +62,7 @@ __all__ = [
     "StoreKeyCreateResponse",
     "StoreKeyResponse",
     "StoreRef",
+    "StoreSettings",
+    "StoreSettingsUpdate",
+    "StoreTransferRequest",
 ]

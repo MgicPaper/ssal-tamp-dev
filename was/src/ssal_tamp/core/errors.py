@@ -22,6 +22,8 @@ class ErrorCode(StrEnum):
     RATE_LIMITED = "RATE_LIMITED"
     VALIDATION_ERROR = "VALIDATION_ERROR"
     CSRF_REJECTED = "CSRF_REJECTED"
+    MANUAL_DISABLED = "MANUAL_DISABLED"
+    USER_NOT_FOUND = "USER_NOT_FOUND"
     # Not in the contract table; used for framework-level errors.
     NOT_FOUND = "NOT_FOUND"
     METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
@@ -71,6 +73,14 @@ class AppError(Exception):
     @classmethod
     def csrf_rejected(cls, message: str = "Cross-site request rejected") -> AppError:
         return cls(ErrorCode.CSRF_REJECTED, 403, message)
+
+    @classmethod
+    def manual_disabled(cls, message: str = "The owner turned off manual issuance") -> AppError:
+        return cls(ErrorCode.MANUAL_DISABLED, 403, message)
+
+    @classmethod
+    def user_not_found(cls, message: str = "No active user with this id") -> AppError:
+        return cls(ErrorCode.USER_NOT_FOUND, 404, message)
 
     @classmethod
     def rate_limited(cls, message: str = "Too many requests") -> AppError:

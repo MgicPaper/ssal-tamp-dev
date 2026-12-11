@@ -10,16 +10,12 @@ import binascii
 import hashlib
 import hmac
 import json
-import logging
-import secrets
 from dataclasses import dataclass
-from functools import lru_cache
 
 from ssal_tamp.auth.next_url import safe_next
 from ssal_tamp.core.config import Settings
+from ssal_tamp.core.security import derive_key
 from ssal_tamp.models.base import utcnow
-
-logger = logging.getLogger(__name__)
 
 # Plain-http dev: unprefixed, scoped to the Kakao routes. With Secure cookies (https or
 # prod): `__Host-` prefix, which the browser only accepts with Secure, Path=/ and no
@@ -46,19 +42,8 @@ class OAuthState:
     next: str
 
 
-@lru_cache(maxsize=1)
-def _ephemeral_key() -> bytes:
-    # Only reachable outside prod (prod requires SESSION_SECRET, see Settings).
-    logger.warning("SESSION_SECRET is empty; using a per-process random key for OAuth state")
-    return secrets.token_bytes(32)
-
-
 def _key(settings: Settings) -> bytes:
-    secret = settings.session_secret.get_secret_value()
-    if not secret:
-        return _ephemeral_key()
-    # Domain-separate so SESSION_SECRET can be reused for other purposes later.
-    return hmac.new(secret.encode("utf-8"), _KEY_CONTEXT, hashlib.sha256).digest()
+    return derive_key(settings.session_secret.get_secret_value(), _KEY_CONTEXT)
 
 
 def _b64e(data: bytes) -> str:

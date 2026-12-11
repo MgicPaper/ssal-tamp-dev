@@ -69,6 +69,22 @@ export function AdminPage() {
     refresh();
   }
 
+  /** Patch the name in place: reloading the list would unmount the open store. */
+  function renamed(publicId: string, name: string) {
+    setView((v) =>
+      v.state !== "ok"
+        ? v
+        : { ...v, stores: v.stores.map((s) => (s.store.public_id === publicId ? { ...s, store: { ...s.store, name } } : s)) },
+    );
+  }
+
+  function transferred(name: string) {
+    setSelected(null);
+    setNotice({ tone: "info", text: `'${name}' 매장을 새 점주에게 넘겼어요.` });
+    headingRef.current?.focus();
+    refresh();
+  }
+
   async function logout() {
     setLoggingOut(true);
     try {
@@ -131,7 +147,7 @@ export function AdminPage() {
           {stores.length === 0 && (
             <section className="card stack" aria-labelledby="no-store-h">
               <h2 id="no-store-h">관리할 매장이 없어요</h2>
-              <p>점주 등록은 운영자가 해드려요. 아래 내 ID를 운영자에게 보내주세요. 등록한 뒤 다시 확인하면 매장이 보여요.</p>
+              <p>새 매장은 운영자에게, 기존 매장을 넘겨받을 때는 지금 점주에게 아래 내 ID를 보내주세요. 등록된 뒤 다시 확인하면 매장이 보여요.</p>
               <p>
                 내 ID <code className="secret">{view.me.id}</code>
               </p>
@@ -140,6 +156,15 @@ export function AdminPage() {
                 등록 다시 확인
               </button>
             </section>
+          )}
+
+          {stores.length > 0 && (
+            <details className="my-id">
+              <summary>내 ID 보기</summary>
+              <p className="hint">다른 점주에게서 매장을 넘겨받을 때 알려주는 값이에요.</p>
+              <code className="secret">{view.me.id}</code>
+              <CopyButton value={view.me.id} label="내 ID 복사" />
+            </details>
           )}
 
           {stores.length > 0 && !current && (
@@ -187,7 +212,14 @@ export function AdminPage() {
                   </select>
                 </div>
               )}
-              <StoreAdmin key={current.store.public_id} publicId={current.store.public_id} onAccessError={onAccessError} />
+              <StoreAdmin
+                key={current.store.public_id}
+                publicId={current.store.public_id}
+                storeName={current.store.name}
+                onAccessError={onAccessError}
+                onRenamed={(name) => renamed(current.store.public_id, name)}
+                onTransferred={() => transferred(current.store.name)}
+              />
               {IS_MOCK && (
                 <button
                   type="button"

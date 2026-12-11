@@ -20,6 +20,7 @@ from ssal_tamp.models.base import utcnow
 from ssal_tamp.models.qr_token import QR_STATE_MANUAL, QR_TYPE_ACCUMULATE
 from ssal_tamp.schemas import (
     AdminStoreResponse,
+    Claimer,
     ErrorResponse,
     IssuanceLogEntry,
     Issuer,
@@ -32,8 +33,11 @@ from ssal_tamp.schemas import (
     StoreKeyCreateResponse,
     StoreKeyResponse,
     StoreRef,
+    StoreSettings,
+    StoreSettingsUpdate,
+    StoreTransferRequest,
 )
-from ssal_tamp.services import qr_tokens
+from ssal_tamp.services import claim_audit, members, qr_tokens
 from ssal_tamp.services.store_keys import new_store_key
 
 # Display names when the issuer has none.
@@ -152,6 +156,63 @@ async def revoke_key(
     await db.commit()
 
 
+@store_router.get(
+    "/settings",
+    response_model=StoreSettings,
+    summary="매장 설정 조회",
+)
+async def get_store_settings(owned: OwnedStore = Depends(get_owned_store)) -> StoreSettings:
+    return StoreSettings.model_validate(owned.store)
+
+
+@store_router.patch(
+    "/settings",
+    response_model=StoreSettings,
+    summary="매장 설정 변경",
+    description="""매장 이름, 목표 개수, 쿨타임, 수동 발급 허용 중 **보낸 항목만** 바꾸고 전체 설정을 돌려준다. 즉시 적용되며 멱등이다.
+
+- `stamp_goal`: 손님이 모은 스탬프는 그대로다. 목표를 낮춰 이미 채운 손님은 **다음 적립 때** 쿠폰을 받는다.
+- `cooldown_sec`: 이미 대기 중인 손님에게도 새 값이 적용된다.
+- `manual_issue_enabled`: 끄면 이 응답 이후로 수동 QR이 발급되지 않는다. 이미 발급된 QR은 만료(기본 5분)될 때까지 적립할 수 있다.""",  # noqa: E501
+)
+async def update_store_settings(
+    body: StoreSettingsUpdate,
+    owned: OwnedStore = Depends(get_owned_store),
+    db: AsyncSession = Depends(get_session),
+) -> StoreSettings:
+    store = owned.store
+    await db.execute(
+        update(Store).where(Store.id == store.id).values(**body.model_dump(exclude_unset=True))
+    )
+    await db.commit()
+    await db.refresh(store)
+    return StoreSettings.model_validate(store)
+
+
+@store_router.post(
+    "/transfer",
+    status_code=204,
+    response_class=Response,
+    summary="점주 변경",
+    description="내 점주 권한을 다른 회원에게 넘긴다. **즉시 이 매장에 접근할 수 없게 되고**, "
+    "되돌리려면 새 점주가 다시 넘겨줘야 한다. 다른 공동 점주와 기기 키는 그대로이므로 "
+    "새 점주는 기기 키를 새로 발급하는 것이 안전하다. 자기 자신에게 넘기면 422.",
+    responses={
+        404: {
+            "model": ErrorResponse,
+            "description": "`USER_NOT_FOUND`: 없는 회원이거나 탈퇴한 회원 / "
+            "`NOT_FOUND`: 없는 매장이거나 내가 owner가 아닌 매장",
+        }
+    },
+)
+async def transfer_store(
+    body: StoreTransferRequest,
+    owned: OwnedStore = Depends(get_owned_store),
+    db: AsyncSession = Depends(get_session),
+) -> None:
+    await members.transfer_ownership(db, owned.store.id, owned.user.id, body.new_owner_id)
+
+
 @store_router.post(
     "/qr-tokens",
     status_code=201,
@@ -161,10 +222,14 @@ async def revoke_key(
     '`state: "manual"`, 발급자는 로그인한 점주로 기록된다. 적립 여부는 '
     "`GET .../qr-tokens/{token_id}`로 폴링한다.",
     responses={
+        403: {
+            "model": ErrorResponse,
+            "description": "`MANUAL_DISABLED`: 수동 발급을 꺼 둔 매장",
+        },
         429: {
             "model": ErrorResponse,
             "description": "`RATE_LIMITED`: 기기 발급과 공유하는 매장당 시간당 상한 초과",
-        }
+        },
     },
 )
 async def issue_manual_token(
@@ -191,7 +256,8 @@ async def issue_manual_token(
     response_model=list[IssuanceLogEntry],
     summary="QR 발급 기록",
     description="자동·수동 발급 전체 기록, 최신 순. "
-    "발급 주체·사유·적립 여부를 감사용으로 확인한다.",
+    "발급 주체·사유·적립 여부와 적립한 손님의 익명 번호를 감사용으로 확인한다. 같은 손님이 "
+    "수동 적립을 7일 안에 3번 이상 받으면 `claimed_by.repeat_warning`이 `true`다.",
 )
 async def issuance_log(
     limit: int = Query(default=50, ge=1, le=100, description="한 번에 가져올 개수 (1~100)"),
@@ -202,6 +268,7 @@ async def issuance_log(
     ),
     owned: OwnedStore = Depends(get_owned_store),
     db: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
 ) -> list[IssuanceLogEntry]:
     # Newest first. `before` is the id of the last entry of the previous page.
     query = (
@@ -226,6 +293,8 @@ async def issuance_log(
                 and_(QrToken.created_at == cursor, QrToken.id < before),
             )
         )
+    rows = (await db.execute(query)).all()
+    manual_counts = await claim_audit.manual_claim_counts(db, owned.store, [r[0] for r in rows])
     now = utcnow()
     return [
         IssuanceLogEntry(
@@ -236,8 +305,9 @@ async def issuance_log(
             created_at=token.created_at,
             status=qr_tokens.token_status(token, now),
             claimed_at=token.used_at,
+            claimed_by=_claimer(token, owned.store, settings, manual_counts),
         )
-        for token, key_label, nickname in await db.execute(query)
+        for token, key_label, nickname in rows
     ]
 
 
@@ -263,6 +333,19 @@ def _issuer(token: QrToken, key_label: str | None, nickname: str | None) -> Issu
         return Issuer(kind="user", label=nickname or OWNER_FALLBACK_LABEL)
     # Rows from before the audit columns have no issuer; only device keys could issue then.
     return Issuer(kind="key", label=key_label or KEY_FALLBACK_LABEL)
+
+
+def _claimer(
+    token: QrToken, store: Store, settings: Settings, manual_counts: dict[str, int]
+) -> Claimer | None:
+    if token.id not in manual_counts:  # not claimed
+        return None
+    count = manual_counts[token.id]
+    return Claimer(
+        code=claim_audit.customer_code(settings, store, token.used_by),
+        manual_claims_7d=count,
+        repeat_warning=token.state == QR_STATE_MANUAL and count >= claim_audit.REPEAT_WARN_AT,
+    )
 
 
 @store_router.get(

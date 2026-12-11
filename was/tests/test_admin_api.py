@@ -1,5 +1,6 @@
 """QR issuance audit (state/reason), key usage tracking and the owner admin API."""
 
+import re
 from collections.abc import AsyncIterator
 from datetime import timedelta
 
@@ -11,10 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ssal_tamp.core.config import get_settings
 from ssal_tamp.core.db import get_session
+from ssal_tamp.core.errors import AppError
 from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.main import app
 from ssal_tamp.models import Coupon, QrToken, Store, StoreKey, StoreMember, User
 from ssal_tamp.models.base import utcnow
+from ssal_tamp.services.members import transfer_ownership
 from ssal_tamp.store import deps as store_deps
 from tests.stamp_helpers import Ctx, browser_origin, make_ctx, token_of
 
@@ -238,6 +241,9 @@ ADMIN_ROUTES = [
     ("POST", "/qr-tokens", {"reason": "r"}),
     ("GET", "/qr-tokens", None),
     ("GET", "/stats", None),
+    ("GET", "/settings", None),
+    ("PATCH", "/settings", {"manual_issue_enabled": False}),
+    ("POST", "/transfer", {"new_owner_id": "nobody"}),
 ]
 
 
@@ -271,7 +277,11 @@ async def test_admin_routes_authorization(
     assert (anonymous.status_code, err(anonymous)) == (401, "UNAUTHORIZED")
     assert await token_rows(ctx) == []
 
-    assert (await call(owner)).status_code in (200, 201, 204)
+    allowed = await call(owner)
+    if suffix == "/transfer":  # got past authorization; the target does not exist
+        assert (allowed.status_code, err(allowed)) == (404, "USER_NOT_FOUND")
+    else:
+        assert allowed.status_code in (200, 201, 204)
 
 
 async def test_admin_requires_a_real_session(
@@ -423,6 +433,195 @@ async def test_hourly_cap_is_shared_across_paths(ctx: Ctx, monkeypatch: pytest.M
     assert len(await token_rows(ctx)) == 3
 
 
+# --- manual issuance switch --------------------------------------------------------------
+
+
+async def test_owner_switches_manual_issuance_off_and_on(ctx: Ctx) -> None:
+    store, key, _ = await owner_world(ctx)
+    _, other_key = await ctx.make_store()
+    settings = url(store, "/settings")
+
+    async def manual() -> list:
+        return [
+            await store_issue(ctx, key, "?state=manual", {"reason": "r"}),
+            await ctx.client.post(url(store, "/qr-tokens"), json={"reason": "r"}),
+        ]
+
+    assert (await ctx.client.get(settings)).json()["manual_issue_enabled"] is True  # default
+    [pending, _] = await manual()
+
+    for _ in range(2):  # idempotent
+        res = await ctx.client.patch(settings, json={"manual_issue_enabled": False})
+        assert (res.status_code, res.json()["manual_issue_enabled"]) == (200, False)
+    assert (await ctx.client.get(settings)).json()["manual_issue_enabled"] is False
+    for res in await manual():
+        assert (res.status_code, err(res)) == (403, "MANUAL_DISABLED")
+    assert len(await token_rows(ctx)) == 2
+    # Untouched: automatic issuance, other stores, and QRs that were already out.
+    assert (await store_issue(ctx, key, "?state=auto")).status_code == 201
+    assert (await store_issue(ctx, other_key, "?state=manual", {"reason": "r"})).status_code == 201
+    assert (await ctx.claim(token_of(pending.json()))).status_code == 200
+
+    res = await ctx.client.patch(settings, json={"manual_issue_enabled": True})
+    assert res.json()["manual_issue_enabled"] is True
+    assert [r.status_code for r in await manual()] == [201, 201]
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"manual_issue_enabled": None}, {"manual_issue_enabled": "false"}]
+)
+async def test_manual_switch_validation(ctx: Ctx, body: dict) -> None:
+    store, _, _ = await owner_world(ctx)
+    res = await ctx.client.patch(url(store, "/settings"), json=body)
+    assert (res.status_code, err(res)) == (422, "VALIDATION_ERROR")
+
+
+async def test_manual_switch_needs_trusted_origin(ctx: Ctx) -> None:
+    store, _, _ = await owner_world(ctx)
+    res = await ctx.client.patch(
+        url(store, "/settings"),
+        json={"manual_issue_enabled": False},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert (res.status_code, err(res)) == (403, "CSRF_REJECTED")
+    assert (await ctx.client.get(url(store, "/settings"))).json()["manual_issue_enabled"] is True
+
+
+# --- store settings / ownership ----------------------------------------------------------
+
+
+async def test_owner_updates_only_the_settings_they_send(ctx: Ctx) -> None:
+    store, _, _ = await owner_world(ctx, name="옛 이름", stamp_goal=10, cooldown_sec=600)
+    other, _ = await ctx.make_store(name="남의 가게")
+    settings = url(store, "/settings")
+    current = {
+        "name": "옛 이름",
+        "stamp_goal": 10,
+        "cooldown_sec": 600,
+        "manual_issue_enabled": True,
+    }
+    assert (await ctx.client.get(settings)).json() == current
+    for change, stored in (
+        ({"name": "  새 이름 "}, {"name": "새 이름"}),
+        ({"stamp_goal": 50}, None),
+        ({"cooldown_sec": 0}, None),
+        ({"stamp_goal": 1, "cooldown_sec": 604800, "name": "가" * 100}, None),
+    ):
+        current |= stored or change
+        res = await ctx.client.patch(settings, json=change)
+        assert (res.status_code, res.json()) == (200, current)
+        assert (await ctx.client.get(settings)).json() == current
+    [mine] = (await ctx.client.get("/api/admin/stores")).json()
+    assert mine["store"]["name"] == "가" * 100
+    async with ctx.sessionmaker() as s:
+        assert (await s.get(Store, other.id)).name == "남의 가게"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"name": ""},
+        {"name": "   "},
+        {"name": "a" * 101},
+        {"name": None},
+        {"stamp_goal": 0},
+        {"stamp_goal": 51},
+        {"stamp_goal": "5"},
+        {"stamp_goal": 5.5},
+        {"stamp_goal": None},
+        {"cooldown_sec": -1},
+        {"cooldown_sec": 604801},
+        {"cooldown_sec": True},
+        {"name": "ok", "stamp_goal": 0},
+        {"is_promoted": True},
+        {"public_id": "x"},
+    ],
+)
+async def test_settings_validation_changes_nothing(ctx: Ctx, body: dict) -> None:
+    store, _, _ = await owner_world(ctx)
+    before = (await ctx.client.get(url(store, "/settings"))).json()
+    res = await ctx.client.patch(url(store, "/settings"), json=body)
+    assert (res.status_code, err(res)) == (422, "VALIDATION_ERROR")
+    assert (await ctx.client.get(url(store, "/settings"))).json() == before
+
+
+async def test_goal_and_cooldown_changes_apply_to_the_next_claim(ctx: Ctx) -> None:
+    store, key, _ = await owner_world(ctx, stamp_goal=10, cooldown_sec=0)
+    customer = await ctx.make_user()
+
+    async def claim():
+        return await ctx.claim(token_of(await ctx.issue(key)), as_user=customer)
+
+    for _ in range(4):
+        assert (await claim()).status_code == 200
+    await ctx.client.patch(url(store, "/settings"), json={"cooldown_sec": 600})
+    assert err(await claim()) == "COOLDOWN"
+    await ctx.client.patch(url(store, "/settings"), json={"cooldown_sec": 0, "stamp_goal": 3})
+    # Already past the new goal: the coupon comes with the next stamp, the rest is kept.
+    res = (await claim()).json()
+    assert (res["count"], res["goal"], res["coupon_issued"]) == (2, 3, True)
+
+
+async def test_transfer_replaces_only_the_calling_owner(ctx: Ctx) -> None:
+    store, key, owner = await owner_world(ctx)
+    partner, successor = await ctx.make_user(), await ctx.make_user()
+    await join(ctx, store, partner)
+    await join(ctx, store, successor, "staff")  # promoted, not duplicated
+    other, _ = await ctx.make_store()
+    await join(ctx, other, owner)
+
+    res = await ctx.client.post(url(store, "/transfer"), json={"new_owner_id": successor.id})
+    assert (res.status_code, res.content) == (204, b"")
+    async with ctx.sessionmaker() as s:
+        rows = await s.execute(select(StoreMember.store_id, StoreMember.user_id, StoreMember.role))
+        assert {tuple(r) for r in rows} == {
+            (store.id, partner.id, "owner"),
+            (store.id, successor.id, "owner"),
+            (other.id, owner.id, "owner"),
+        }
+    # The old owner is out at once; the device keeps working.
+    for res in (
+        await ctx.client.get(url(store, "/settings")),
+        await ctx.client.post(url(store, "/transfer"), json={"new_owner_id": owner.id}),
+    ):
+        assert (res.status_code, err(res)) == (404, "NOT_FOUND")
+    assert (await store_issue(ctx, key, "?state=auto")).status_code == 201
+    ctx.user = successor
+    assert (await ctx.client.get(url(store, "/settings"))).status_code == 200
+
+
+async def test_transfer_to_an_unusable_target_changes_nothing(ctx: Ctx) -> None:
+    store, _, owner = await owner_world(ctx)
+    async with ctx.sessionmaker() as s, s.begin():
+        gone = User(kakao_id="deleted:x", deleted_at=utcnow())
+        s.add(gone)
+    for target, status, code in (
+        ("nobody", 404, "USER_NOT_FOUND"),
+        (gone.id, 404, "USER_NOT_FOUND"),
+        (owner.id, 422, "VALIDATION_ERROR"),
+        ("", 422, "VALIDATION_ERROR"),
+        ("x" * 37, 422, "VALIDATION_ERROR"),
+        (None, 422, "VALIDATION_ERROR"),
+    ):
+        res = await ctx.client.post(url(store, "/transfer"), json={"new_owner_id": target})
+        assert (res.status_code, err(res)) == (status, code), target
+    async with ctx.sessionmaker() as s:
+        assert [m.user_id for m in await s.scalars(select(StoreMember))] == [owner.id]
+
+
+async def test_stale_owner_cannot_transfer(ctx: Ctx) -> None:
+    """The membership is re-checked while transferring, not only when authorizing."""
+    store, _, _ = await owner_world(ctx)
+    former, target = await ctx.make_user(), await ctx.make_user()
+    async with ctx.sessionmaker() as s:
+        with pytest.raises(AppError) as exc:
+            await transfer_ownership(s, store.id, former.id, target.id)
+        assert exc.value.code == "NOT_FOUND"
+    async with ctx.sessionmaker() as s:
+        assert await s.get(StoreMember, (target.id, store.id)) is None
+
+
 # --- issuance log ---------------------------------------------------------------------
 
 
@@ -468,6 +667,7 @@ async def test_issuance_log_entries(ctx: Ctx) -> None:
         "created_at",
         "status",
         "claimed_at",
+        "claimed_by",
     }
     assert [(e["state"], e["reason"], e["issued_by"], e["status"]) for e in entries] == [
         ("manual", "r", {"kind": "user", "label": "점주"}, "issued"),
@@ -475,6 +675,91 @@ async def test_issuance_log_entries(ctx: Ctx) -> None:
         ("auto", None, {"kind": "key", "label": "POS 1"}, "expired"),
     ]
     assert [e["claimed_at"] is None for e in entries] == [True, False, True]
+    assert [e["claimed_by"] is None for e in entries] == [True, False, True]
+
+
+async def test_issuance_log_shows_claimer_only_as_a_per_store_code(ctx: Ctx) -> None:
+    store, key, owner = await owner_world(ctx)
+    other, other_key = await ctx.make_store()
+    await join(ctx, other, owner)
+    alice, bob = await ctx.make_user(), await ctx.make_user()
+    async with ctx.sessionmaker() as s, s.begin():
+        await s.execute(update(Store).values(cooldown_sec=0))
+    for k, user in ((key, alice), (key, alice), (key, bob), (other_key, alice)):
+        assert (await ctx.claim(token_of(await ctx.issue(k)), as_user=user)).status_code == 200
+
+    res = await ctx.client.get(url(store, "/qr-tokens"))
+    bob_code, *alice_codes = [e["claimed_by"]["code"] for e in res.json()]
+    assert len(set(alice_codes)) == 1 and bob_code != alice_codes[0]
+    assert re.fullmatch(r"[A-HJ-NP-Z2-9]{6}", bob_code)
+    [elsewhere] = (await ctx.client.get(url(other, "/qr-tokens"))).json()
+    assert elsewhere["claimed_by"]["code"] not in alice_codes
+    for user in (alice, bob):
+        assert user.id not in res.text and user.kakao_id not in res.text
+    # Automatic claims count nothing and never warn.
+    assert {(e["claimed_by"]["manual_claims_7d"], e["claimed_by"]["repeat_warning"])
+            for e in res.json()} == {(0, False)}  # fmt: skip
+
+
+async def test_issuance_log_warns_about_repeated_manual_claims(ctx: Ctx) -> None:
+    store, _, owner = await owner_world(ctx)
+    other, _ = await ctx.make_store()
+    alice, bob = await ctx.make_user(), await ctx.make_user()
+    start = utcnow() - timedelta(days=60)
+
+    def claimed(days: float, user: User, state: str = "manual", store_id: int = store.id):
+        at = start + timedelta(days=days)
+        return _token(
+            store_id,
+            issued_by_user_id=owner.id,
+            state=state,
+            reason="r" if state == "manual" else None,
+            created_at=at,
+            used_at=at,
+            used_by=user.id,
+        )
+
+    async with ctx.sessionmaker() as s, s.begin():
+        s.add_all(
+            [
+                claimed(0, alice),
+                claimed(1, alice),
+                claimed(2, bob),  # another customer
+                claimed(3, alice, store_id=other.id),  # another store
+                claimed(4, alice, "auto"),
+                claimed(5, alice),  # 3rd within 7 days
+                claimed(6, alice, "auto"),  # counts 3 but is not manual itself
+                claimed(7, alice),  # day 0 is exactly 7 days old: out of the window
+                claimed(30, alice),
+                _token(store.id, issued_by_user_id=owner.id, state="manual", reason="unclaimed"),
+            ]
+        )
+
+    expected = [
+        None,
+        (1, False),
+        (3, True),
+        (3, False),
+        (3, True),
+        (2, False),
+        (1, False),
+        (2, False),
+        (1, False),
+    ]
+
+    def seen(entries: list[dict]) -> list[tuple | None]:
+        return [
+            (c["manual_claims_7d"], c["repeat_warning"]) if (c := e["claimed_by"]) else None
+            for e in entries
+        ]
+
+    entries = (await ctx.client.get(url(store, "/qr-tokens"))).json()
+    assert seen(entries) == expected
+    # Claims outside the requested page still count.
+    page = (
+        await ctx.client.get(url(store, f"/qr-tokens?limit=1&before={entries[3]['id']}"))
+    ).json()
+    assert seen(page) == [(3, True)]
 
 
 async def test_issuance_log_pagination(ctx: Ctx) -> None:

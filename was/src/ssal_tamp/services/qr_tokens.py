@@ -13,6 +13,7 @@ from ssal_tamp.core.errors import AppError, ErrorCode
 from ssal_tamp.core.security import generate_token, hash_token
 from ssal_tamp.models import QrToken, Store
 from ssal_tamp.models.base import utcnow
+from ssal_tamp.models.qr_token import QR_STATE_MANUAL
 from ssal_tamp.schemas.customer import TOKEN_PATTERN
 from ssal_tamp.schemas.store import QrTokenCreateResponse, QrTokenStatusResponse
 
@@ -92,9 +93,9 @@ async def issue_token(
     issued_by_user_id: str | None = None,
 ) -> IssuedToken:
     """Create a token for `store`. Every issuance path goes through here, so they share
-    one cap and all leave an audit record. Enforces the per-store hourly issuance cap atomically
-    (per-store lock around COUNT + INSERT). Commits. The plaintext token only ever
-    appears in the returned URL."""
+    one cap and the owner's manual switch, and all leave an audit record. Enforces the
+    per-store hourly issuance cap atomically (per-store lock around COUNT + INSERT).
+    Commits. The plaintext token only ever appears in the returned URL."""
     store_id = store.id
     # End the transaction the store-key lookup opened: under MySQL REPEATABLE READ its
     # snapshot predates any lock we take below, so a plain COUNT in it would miss tokens
@@ -102,6 +103,13 @@ async def issue_token(
     # `store` usable.)
     await db.commit()
     await lock_store_for_issuance(db, store_id)
+    # Read under the lock, not from `store`: switching manual issuance off waits for the
+    # same row, so once that request returns no further manual QR can appear.
+    if state == QR_STATE_MANUAL and not await db.scalar(
+        select(Store.manual_issue_enabled).where(Store.id == store_id)
+    ):
+        await db.rollback()  # release the store lock
+        raise AppError.manual_disabled()
     now = utcnow()
     issued, oldest = await count_recent(db, store_id, now)
     if issued >= settings.qr_issue_limit_per_hour:

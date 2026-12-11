@@ -50,6 +50,25 @@ export interface IssuanceRecord {
   created_at: string;
   status: QrTokenStatus;
   claimed_at: string | null;
+  claimed_by: Claimer | null;
+}
+
+/** The customer who claimed, as a per-store anonymous code (never a nickname or user id). */
+export interface Claimer {
+  code: string;
+  /** Manual stamps this customer got here in the 7 days up to this claim, itself included. */
+  manual_claims_7d: number;
+  /** The server decides the threshold. */
+  repeat_warning: boolean;
+}
+
+export interface StoreSettings {
+  name: string;
+  stamp_goal: number;
+  /** Seconds before the same customer can stamp again; 0 = no wait. */
+  cooldown_sec: number;
+  /** false: the server refuses every manual issuance for this store (403 MANUAL_DISABLED). */
+  manual_issue_enabled: boolean;
 }
 
 export interface StoreStats {
@@ -67,6 +86,11 @@ export interface QrLogQuery {
 
 /** Manual issuance reason: 1..200 chars after trimming (contract 3-1). */
 export const REASON_MAX = 200;
+
+/** Store settings limits (contract 3-1). */
+export const STORE_NAME_MAX = 100;
+export const STAMP_GOAL_MAX = 50;
+export const COOLDOWN_MAX_SEC = 7 * 24 * 60 * 60;
 
 /** Device key label: 1..50 chars after trimming (contract 3-1). */
 export const KEY_LABEL_MAX = 50;
@@ -133,6 +157,8 @@ export type ErrorCode =
   | "KAKAO_LOGIN_FAILED"
   | "KAKAO_NOT_CONFIGURED"
   | "NOT_FOUND"
+  | "MANUAL_DISABLED"
+  | "USER_NOT_FOUND"
   // client-side only:
   | "NETWORK"
   | "UNKNOWN";
@@ -184,6 +210,10 @@ export interface Api {
   adminKeys(publicId: string, signal?: AbortSignal): Promise<DeviceKey[]>;
   adminCreateKey(publicId: string, label: string): Promise<CreatedDeviceKey>;
   adminRevokeKey(publicId: string, keyId: string): Promise<void>;
+  adminSettings(publicId: string, signal?: AbortSignal): Promise<StoreSettings>;
+  adminUpdateSettings(publicId: string, change: Partial<StoreSettings>): Promise<StoreSettings>;
+  /** 204. Throws USER_NOT_FOUND for an unknown or withdrawn member. */
+  adminTransferStore(publicId: string, newOwnerId: string): Promise<void>;
   adminIssueQr(publicId: string, reason: string): Promise<QrTokenIssued>;
   adminQrState(publicId: string, id: string, signal?: AbortSignal): Promise<QrTokenState>;
   adminQrLog(publicId: string, query: QrLogQuery, signal?: AbortSignal): Promise<IssuanceRecord[]>;

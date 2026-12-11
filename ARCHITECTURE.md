@@ -143,7 +143,10 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `POST /api/admin/stores/{public_id}/keys` body `{"label": str}` (앞뒤 공백 제거 후 1~50자) | `201 {"id": str, "label": str, "key": str}` (`key`는 이 응답에서 **한 번만** 노출) |
 | `POST /api/admin/stores/{public_id}/keys/{id}/revoke` | `204` (멱등) |
 | `POST /api/admin/stores/{public_id}/qr-tokens` body `{"reason": str}` | `201` 발급 응답과 동일, 항상 `state: "manual"`, 발급자 = 로그인한 점주 |
-| `GET /api/admin/stores/{public_id}/qr-tokens?limit=50&before=<id>` | `200 [{"id", "state", "reason": str\|null, "issued_by": {"kind": "key"\|"user", "label": str}, "created_at", "status", "claimed_at"}]` (최신순 발급 기록) |
+| `GET /api/admin/stores/{public_id}/qr-tokens?limit=50&before=<id>` | `200 [{"id", "state", "reason": str\|null, "issued_by": {"kind": "key"\|"user", "label": str}, "created_at", "status", "claimed_at", "claimed_by": {"code": str, "manual_claims_7d": int, "repeat_warning": bool}\|null}]` (최신순 발급 기록) |
+| `GET /api/admin/stores/{public_id}/settings` | `200 {"name": str, "stamp_goal": int, "cooldown_sec": int, "manual_issue_enabled": bool}` |
+| `PATCH /api/admin/stores/{public_id}/settings` body: 위 4개 중 바꿀 항목만 (최소 1개, `null` 불가) | `200` 전체 설정 (멱등, 즉시 적용). `name` 1~100자, `stamp_goal` 1~50, `cooldown_sec` 0~604800 |
+| `POST /api/admin/stores/{public_id}/transfer` body `{"new_owner_id": str}` | `204` 점주 변경 |
 | `GET /api/admin/stores/{public_id}/stats?days=7` | `200 {"days": int, "issued": {"auto": int, "manual": int}, "claimed": {"auto": int, "manual": int}, "coupons_issued": int}` |
 | `GET /api/auth/dev/status` | `200 {"dev_login": true}`. **dev 전용**, 그 외 404 (SPA가 개발용 로그인 버튼 표시 여부 판단) |
 | `POST /api/auth/dev/login` body `{"kakao_id": str, "nickname": str\|null}` | `200 {"id","nickname"}` + 세션 쿠키. **dev 전용**, 그 외 404 |
@@ -159,6 +162,8 @@ Phone                         SPA(/c/:token)                FastAPI             
 | `TOKEN_USED` | 409 | 이미 사용된 토큰 |
 | `COOLDOWN` | 429 | 같은 매장 재적립 쿨타임 |
 | `RATE_LIMITED` | 429 | 요청 과다 |
+| `MANUAL_DISABLED` | 403 | 점주가 수동 발급을 꺼 둔 매장의 수동 발급 |
+| `USER_NOT_FOUND` | 404 | 점주 변경 대상이 없는 회원이거나 탈퇴한 회원 |
 | `VALIDATION_ERROR` | 422 | 입력 형식 오류 |
 | `CSRF_REJECTED` | 403 | Origin 불일치 (상태 변경 요청) |
 | `OAUTH_STATE_INVALID` | 400 | 로그인 state 없음/불일치/만료 |
@@ -177,6 +182,10 @@ Phone                         SPA(/c/:token)                FastAPI             
 - **QR 미리보기**: 유효할 때만 `store`를 노출한다.
 - **회원 탈퇴 (I2, B안 확정)**: 탈퇴는 되돌릴 수 없다. 탈퇴 시 해당 유저의 모든 세션 폐기, 카카오 연결 끊기(Admin 키로 unlink API 호출), `kakao_id`를 식별 불가능한 tombstone 값으로 교체, `nickname` 삭제, `deleted_at` 기록, `stamp_cards`·`coupons` 삭제. `stamp_logs`는 개인정보 없는 tombstone 유저에 연결된 채 매장 통계용으로만 남는다. 같은 카카오 계정으로 다시 로그인하면 **새 유저**가 생성되고 0개부터 시작한다. 카카오에서 사용자가 직접 연결을 끊으면(unlink-webhook) 같은 탈퇴 처리를 한다. 탈퇴자가 매장 멤버였다면 `store_members` 행도 삭제한다. 기기 키(`store_keys`)는 사람이 아니라 매장 자산이므로 폐기하지 않고 계속 동작하며, owner가 없어진 매장은 운영자가 `add_owner`로 새 owner를 연결한다. 통계의 `coupons_issued`는 탈퇴로 쿠폰이 삭제되면 함께 줄어든다(허용).
 - **QR 발급 기록 (`state`)**: `state` 쿼리는 필수(`auto`\|`manual`), 없거나 다른 값이면 `VALIDATION_ERROR`. `manual`이면 `reason`(앞뒤 공백 제거 후 1~200자) 필수, `auto`이면 `reason`을 보내면 `VALIDATION_ERROR`. 모든 발급은 `qr_tokens`에 `state`, `reason`, `created_at`(발급 시각), 발급 주체(`issued_by_key_id` 기기 키 또는 `issued_by_user_id` 사람), `used_at`(적립 시각)이 남는다. 기기 키로 들어온 `auto`는 "기기가 자동이라고 신고한 발급"이며, 결제 사실이 보장되는 `auto`는 추후 별도 POS API(`order_ref` 매장 내 UNIQUE, 단말 서명)에서만 만든다. `order_ref` 칸은 미리 두고 지금은 NULL.
+- **수동 발급 켜기/끄기 (`manual_issue_enabled`)**: 매장별 설정, 기본 켜짐, owner만 변경. 끄면 기기 키와 점주 화면의 수동 발급이 모두 `403 MANUAL_DISABLED`. 발급과 같은 매장 행 잠금 아래에서 확인하므로, 끄기 응답 이후에는 수동 QR이 생기지 않는다. 이미 발급된 QR은 만료 전까지 유효하다. `auto`는 막지 않는다: 기기가 신고한 `auto`는 결제가 검증되지 않으므로, 이를 이용한 우회는 POS API(`order_ref` + 단말 서명)가 있어야 막힌다.
+- **매장 설정 변경**: 최초 등록(`add_owner`) 이후의 관리는 owner가 한다. `stamp_goal`을 바꿔도 모은 스탬프는 그대로이고, 낮춘 목표를 이미 채운 고객은 **다음 적립 때** 쿠폰을 1장 받는다(차감은 새 목표 기준). `cooldown_sec`은 마지막 적립 시각에 새 값을 더해 판단하므로 대기 중인 고객에게도 바로 적용된다.
+- **점주 변경 (`transfer`)**: 요청한 owner의 멤버십을 지우고 대상 회원을 owner로 등록한다(한 트랜잭션, 대상이 `staff`면 승격). 다른 공동 owner와 기기 키는 그대로다. 대상 회원 행을 잠가 탈퇴와 겹치지 않게 하고, 매장 행도 잠가 한 매장의 이전을 하나씩 처리하며(공동 owner가 동시에 서로에게 넘겨도 owner가 없어지지 않는다), 요청자의 owner 여부는 삭제 시점에 다시 확인한다. 본인에게 넘기면 `VALIDATION_ERROR`. 서버 로그에 매장 id와 전·후 회원 id를 남긴다.
+- **적립 고객 표시 (`claimed_by`)**: 점주에게는 닉네임·회원 id 대신 **매장별 익명 번호**(`code`, 6자)만 보여준다. `HMAC(SESSION_SECRET 파생 키, 매장 public_id + user_id)`라서 같은 매장에서는 항상 같고, 다른 매장과는 대조할 수 없다(`SESSION_SECRET`을 바꾸면 번호도 전부 바뀐다). `manual_claims_7d`는 **그 적립 시점까지** 7일 동안 같은 고객이 이 매장에서 받은 수동 적립 수(해당 적립 포함)이고, 수동 적립이면서 3 이상이면 `repeat_warning: true`. 표시만 하고 적립은 막지 않는다. 집계는 번호가 아니라 `user_id` 기준이다. 탈퇴 후 재가입하면 새 유저라 번호와 집계가 새로 시작한다. 실제 회원 확인은 분쟁 시 운영자가 `qr_tokens.used_by`로만 한다.
 - **점주/멤버**: `store_members(user_id, store_id, role: owner|staff, created_at)`, PK(user_id, store_id). 점주 등록은 운영자 스크립트로만 한다(셀프 가입 없음). `staff`는 정의만 있고 권한·초대 기능은 없다. `/api/admin/*`은 세션 + 해당 매장 `owner` 멤버십 필요. 멤버가 아닌 매장은 존재 여부를 숨기기 위해 `404 NOT_FOUND`. 본인(멤버) 적립은 막지 않고 기록으로만 남긴다.
 - **개발 단계 LAN 테스트**: QR URL은 `PUBLIC_BASE_URL` 기준이다. 휴대폰 테스트 시 `PUBLIC_BASE_URL=http://<PC의 LAN IP>:8080`로 띄운다. 개발용 로그인은 loopback 또는 (명시적 opt-in 시) 사설망 IP에서만 열리며, prod에서는 절대 열리지 않는다.
 
@@ -200,6 +209,7 @@ store_members(user_id, store_id, role owner|staff, created_at,  PK(user_id, stor
 
 추가 칼럼 (QR 발급 기록 / 운영):
 - `qr_tokens`: `state` auto|manual, `reason`, `issued_by_key_id`, `issued_by_user_id` (둘 중 정확히 하나), `order_ref` (UNIQUE(store_id, order_ref), 지금은 NULL)
+- `stores`: `manual_issue_enabled` (기본 true)
 - `store_keys`: `label`, `last_used_at` (분당 최대 1회 갱신)
 - `coupons.expires_at`, `stamp_cards.last_stamped_at`
 

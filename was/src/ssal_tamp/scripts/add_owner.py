@@ -8,8 +8,9 @@ Usage (from was/):
     uv run python -m ssal_tamp.scripts.add_owner --create-store "<name>" --cooldown 30 --user <id>
 
 Idempotent. With --create-store, a store of that name which the user already owns is
-reused (and left unchanged) instead of creating a second one. A new store has no key; the
-owner creates one through the admin API.
+reused (and left unchanged) instead of creating a second one. Everything after that
+(name, goal, cooldown, handing the store over) is done by the owner in /admin.
+A new store has no key; the owner creates one there too.
 """
 
 import argparse
@@ -22,7 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ssal_tamp.core.config import get_settings
 from ssal_tamp.core.db import make_engine, make_sessionmaker
 from ssal_tamp.models import Store, StoreMember
-from ssal_tamp.models.store import ROLE_OWNER
+from ssal_tamp.models.store import (
+    COOLDOWN_SEC_MAX,
+    ROLE_OWNER,
+    STAMP_GOAL_MAX,
+    STORE_NAME_MAX,
+)
 from ssal_tamp.services.members import attach_owner, require_active_user
 
 DEFAULT_GOAL = 10
@@ -122,15 +128,15 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--goal only applies to --create-store")
     if args.store is not None and args.cooldown is not None:
         parser.error("--cooldown only applies to --create-store")
-    if args.cooldown is not None and args.cooldown < 0:
-        parser.error("--cooldown must be >= 0")
+    if args.cooldown is not None and not 0 <= args.cooldown <= COOLDOWN_SEC_MAX:
+        parser.error(f"--cooldown must be 0..{COOLDOWN_SEC_MAX}")
     if args.create_store is not None:
         args.create_store = args.create_store.strip()
-        if not 1 <= len(args.create_store) <= 100:
-            parser.error("--create-store name must be 1..100 characters")
+        if not 1 <= len(args.create_store) <= STORE_NAME_MAX:
+            parser.error(f"--create-store name must be 1..{STORE_NAME_MAX} characters")
         args.goal = DEFAULT_GOAL if args.goal is None else args.goal
-        if args.goal < 1:
-            parser.error("--goal must be >= 1")
+        if not 1 <= args.goal <= STAMP_GOAL_MAX:
+            parser.error(f"--goal must be 1..{STAMP_GOAL_MAX}")
     try:
         print(asyncio.run(_main(args)))
     except LookupError as exc:

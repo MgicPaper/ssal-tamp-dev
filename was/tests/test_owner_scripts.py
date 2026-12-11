@@ -103,6 +103,8 @@ async def test_seed_can_attach_an_owner(sessionmaker: async_sessionmaker[AsyncSe
         ["--create-store", "  ", "--user", "u"],
         ["--create-store", "n" * 101, "--user", "u"],
         ["--create-store", "n", "--goal", "0", "--user", "u"],
+        ["--create-store", "n", "--goal", "51", "--user", "u"],
+        ["--create-store", "n", "--cooldown", "604801", "--user", "u"],
         ["--store", "p", "--cooldown", "30", "--user", "u"],
         ["--create-store", "n", "--cooldown", "-1", "--user", "u"],
     ],

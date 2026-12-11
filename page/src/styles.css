@@ -616,6 +616,10 @@ input {
   background: var(--surface-2);
 }
 
+.switch {
+  margin-bottom: 16px;
+}
+
 .choice input {
   min-height: 0;
   width: 24px;
@@ -669,6 +673,41 @@ select {
 }
 
 /* Owner admin */
+.field-hint {
+  margin: -6px 0 8px;
+}
+
+.amount-unit {
+  display: flex;
+  gap: 8px;
+}
+
+.amount-unit input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.my-id {
+  margin: 12px 0;
+}
+
+.my-id summary {
+  padding: 10px 0;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.customer-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: nowrap;
+}
+
+.repeat-warning {
+  display: block;
+  color: var(--error);
+  white-space: nowrap;
+}
+
 .container:has(.admin) {
   max-width: 880px;
 }

@@ -58,6 +58,10 @@ export function LogPanel({ publicId, onAccessError, refreshKey }: Props) {
       <button type="button" className="btn btn-secondary btn-small" onClick={() => void load()} disabled={loading}>
         새로고침
       </button>
+      <p className="hint">
+        적립 고객은 이 매장에서만 쓰는 익명 번호예요. 같은 고객이 7일 안에 수동 적립을 3번 이상 받으면 ⚠ 표시가 떠요.
+        잘못이라는 뜻은 아니니 사유와 함께 확인해 주세요.
+      </p>
       <LiveStatus tone={notice.tone}>{notice.text}</LiveStatus>
       {loading && <p className="hint">불러오는 중…</p>}
       {!loading && rows.length === 0 && notice.tone !== "error" && <p className="hint">발급 기록이 없어요.</p>}
@@ -70,6 +74,7 @@ export function LogPanel({ publicId, onAccessError, refreshKey }: Props) {
             <thead>
               <tr>
                 <th scope="col">방식</th>
+                <th scope="col">적립 고객</th>
                 <th scope="col">사유</th>
                 <th scope="col">발급자</th>
                 <th scope="col">발급 시각</th>
@@ -82,6 +87,16 @@ export function LogPanel({ publicId, onAccessError, refreshKey }: Props) {
                 <tr key={r.id}>
                   <td>
                     <StateBadge state={r.state} />
+                  </td>
+                  <td>
+                    {r.claimed_by ? <span className="customer-code">#{r.claimed_by.code}</span> : "—"}
+                    {r.claimed_by?.repeat_warning && (
+                      <strong className="repeat-warning">
+                        <span aria-hidden="true">⚠ </span>
+                        <span className="sr-only">주의: </span>
+                        7일간 수동 {r.claimed_by.manual_claims_7d}번째
+                      </strong>
+                    )}
                   </td>
                   <td className="cell-reason">{r.reason ?? "—"}</td>
                   <td>

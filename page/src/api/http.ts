@@ -14,6 +14,8 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "KAKAO_LOGIN_FAILED",
   "KAKAO_NOT_CONFIGURED",
   "NOT_FOUND",
+  "MANUAL_DISABLED",
+  "USER_NOT_FOUND",
 ]);
 
 /** `Retry-After` is either delta-seconds or an HTTP-date. */
@@ -36,7 +38,7 @@ function fallbackCode(status: number): ErrorCode {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PATCH";
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -125,6 +127,11 @@ export const httpApi: Api = {
     request(`/api/admin/stores/${seg(publicId)}/keys`, { method: "POST", body: { label } }),
   adminRevokeKey: (publicId, keyId) =>
     request(`/api/admin/stores/${seg(publicId)}/keys/${seg(keyId)}/revoke`, { method: "POST" }),
+  adminSettings: (publicId, signal) => request(`/api/admin/stores/${seg(publicId)}/settings`, { signal }),
+  adminUpdateSettings: (publicId, change) =>
+    request(`/api/admin/stores/${seg(publicId)}/settings`, { method: "PATCH", body: change }),
+  adminTransferStore: (publicId, newOwnerId) =>
+    request(`/api/admin/stores/${seg(publicId)}/transfer`, { method: "POST", body: { new_owner_id: newOwnerId } }),
   adminIssueQr: (publicId, reason) =>
     request(`/api/admin/stores/${seg(publicId)}/qr-tokens`, { method: "POST", body: { reason } }),
   adminQrState: (publicId, id, signal) =>

@@ -47,6 +47,7 @@ import {
   type QrTokenIssued,
   type QrTokenStatus,
   type StoreRef,
+  type StoreSettings,
 } from "./types";
 
 const STORES: Record<string, StoreRef & { goal: number; reward_text: string; promo_text: string | null }> = {
@@ -54,6 +55,9 @@ const STORES: Record<string, StoreRef & { goal: number; reward_text: string; pro
   bakery: { public_id: "01JDEMOBAKERY00000000000000", name: "밀가루 베이커리", goal: 8, reward_text: "식빵 1개 무료", promo_text: "첫 방문 스탬프 +1" },
   tea: { public_id: "01JDEMOTEA000000000000000000", name: "찻잎 다방", goal: 12, reward_text: "음료 1잔 무료", promo_text: null },
 };
+
+/** Cooldowns changed in /admin (the mock claim flow does not enforce them). */
+const COOLDOWNS = new Map<string, number>();
 
 const ERROR_STATUS: Record<ErrorCode, number> = {
   UNAUTHORIZED: 401,
@@ -69,6 +73,8 @@ const ERROR_STATUS: Record<ErrorCode, number> = {
   KAKAO_LOGIN_FAILED: 502,
   KAKAO_NOT_CONFIGURED: 503,
   NOT_FOUND: 404,
+  MANUAL_DISABLED: 403,
+  USER_NOT_FOUND: 404,
   NETWORK: 0,
   UNKNOWN: 500,
 };
@@ -106,6 +112,8 @@ interface MockToken {
   createdAt: number;
   expiresAt: number;
   claimedAt: number | null;
+  /** Anonymous code of whoever claimed it. */
+  claimedBy: string | null;
   state: QrState;
   reason: string | null;
   issuedBy: IssuanceRecord["issued_by"];
@@ -150,6 +158,8 @@ function seedTokens(storeId: keyof typeof STORES, count: number, spacingMs: numb
       createdAt,
       expiresAt: createdAt + TOKEN_TTL_SEC * 1000,
       claimedAt: i % 5 === 3 ? null : createdAt + MIN,
+      // One customer takes every manual stamp, so the repeat warning shows up.
+      claimedBy: i % 5 === 3 ? null : manual ? "7KQ2MD" : ["M4XW9A", "R8TCE3", "B2NHV6"][i % 3]!,
       state: manual ? "manual" : "auto",
       reason: manual ? reasons[i % reasons.length]! : null,
       issuedBy: manual && i % 8 === 1 ? { kind: "user", label: "데모 손님" } : { kind: "key", label: "카운터 태블릿" },
@@ -197,6 +207,8 @@ function createState() {
       seedKey("demo", "key-2", "예전 계산대", 90, true, true),
       seedKey("bakery", "key-3", "베이커리 키오스크", 5, false, false),
     ],
+    /** Stores whose owner switched manual issuance off. */
+    manualOff: new Set<string>(),
     /** One entry per coupon issued, for stats. */
     couponLog: [1, 3, 6, 9, 15, 22].map((d) => ({ storeId: "demo", at: Date.now() - d * DAY })),
     /** Consumed ad-hoc /c/<anything> tokens -> who consumed them and where. */
@@ -279,6 +291,7 @@ function issueToken(
   issuedBy: IssuanceRecord["issued_by"],
   ttl: number,
 ): QrTokenIssued {
+  if (state === "manual" && st().manualOff.has(storeId)) fail("MANUAL_DISABLED", "manual issuance is off");
   const now = Date.now();
   const t: MockToken = {
     id: randomToken(9),
@@ -287,6 +300,7 @@ function issueToken(
     createdAt: now,
     expiresAt: now + ttl * 1000,
     claimedAt: null,
+    claimedBy: null,
     state,
     reason,
     issuedBy,
@@ -304,6 +318,37 @@ function issueToken(
 function tokenStatus(t: MockToken): { status: QrTokenStatus; claimed_at: string | null } {
   const status = t.claimedAt !== null ? "claimed" : Date.now() >= t.expiresAt ? "expired" : "issued";
   return { status, claimed_at: t.claimedAt === null ? null : new Date(t.claimedAt).toISOString() };
+}
+
+/** A fixed-looking code per mock user (the server derives it with an HMAC per store). */
+function mockCode(userId: string): string {
+  return `MCK${userId.replace(/\D/g, "").padStart(3, "A")}`;
+}
+
+/** Contract: manual stamps by the same customer in the 7 days up to this claim; warns from 3. */
+function claimerOf(t: MockToken): IssuanceRecord["claimed_by"] {
+  const { claimedAt, claimedBy } = t;
+  if (claimedAt === null || claimedBy === null) return null;
+  const n = [...st().tokens.values()].filter(
+    (o) =>
+      o.storeId === t.storeId &&
+      o.state === "manual" &&
+      o.claimedBy === claimedBy &&
+      o.claimedAt !== null &&
+      o.claimedAt <= claimedAt &&
+      o.claimedAt > claimedAt - 7 * DAY,
+  ).length;
+  return { code: claimedBy, manual_claims_7d: n, repeat_warning: t.state === "manual" && n >= 3 };
+}
+
+function settingsOf(storeId: keyof typeof STORES): StoreSettings {
+  const { name, goal } = STORES[storeId]!;
+  return {
+    name,
+    stamp_goal: goal,
+    cooldown_sec: COOLDOWNS.get(String(storeId)) ?? 600,
+    manual_issue_enabled: !st().manualOff.has(String(storeId)),
+  };
 }
 
 /** Session + owner membership; anything else about the store is hidden behind 404. */
@@ -338,7 +383,10 @@ function doClaim(token: string): ClaimResult {
   const issued = findIssued(token);
   const storeId: keyof typeof STORES = issued?.storeId ?? "demo";
   const store = STORES[storeId]!;
-  if (issued) issued.claimedAt = Date.now();
+  if (issued) {
+    issued.claimedAt = Date.now();
+    issued.claimedBy = mockCode(user.id);
+  }
   st().consumed.set(token, { userId: user.id, storeId });
 
   let count = (user.cards.get(storeId) ?? 0) + 1;
@@ -483,6 +531,31 @@ export const mockApi: Api = {
       key.revoked_at ??= new Date().toISOString(); // idempotent
     }),
 
+  adminSettings: (publicId, signal) =>
+    delay(() => settingsOf(requireOwner(publicId)), signal),
+
+  adminUpdateSettings: (publicId, change) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      if (change.name !== undefined) STORES[storeId]!.name = change.name.trim();
+      if (change.stamp_goal !== undefined) STORES[storeId]!.goal = change.stamp_goal;
+      if (change.cooldown_sec !== undefined) COOLDOWNS.set(storeId, change.cooldown_sec);
+      if (change.manual_issue_enabled === true) st().manualOff.delete(storeId);
+      if (change.manual_issue_enabled === false) st().manualOff.add(storeId);
+      return settingsOf(storeId);
+    }),
+
+  adminTransferStore: (publicId, newOwnerId) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const from = currentUser().id;
+      if (newOwnerId === from) fail("VALIDATION_ERROR", "new_owner_id");
+      if (![...st().users.values()].some((u) => u.id === newOwnerId)) fail("USER_NOT_FOUND", "no such user");
+      st().owners.get(from)!.delete(storeId);
+      const theirs = st().owners.get(newOwnerId) ?? new Set<string>();
+      st().owners.set(newOwnerId, theirs.add(storeId));
+    }),
+
   adminIssueQr: (publicId, reason) =>
     delay(() => {
       const storeId = requireOwner(publicId);
@@ -517,6 +590,7 @@ export const mockApi: Api = {
         issued_by: t.issuedBy,
         created_at: new Date(t.createdAt).toISOString(),
         ...tokenStatus(t),
+        claimed_by: claimerOf(t),
       }));
     }, signal, 150),
 
@@ -546,6 +620,7 @@ export function mockSimulateScan(id: string): void {
   const t = st().tokens.get(id);
   if (!t || t.claimedAt !== null || Date.now() >= t.expiresAt) return;
   t.claimedAt = Date.now();
+  t.claimedBy = "R8TCE3";
 }
 
 /** Mock-only: the operator removed the logged-in user from this store. */
