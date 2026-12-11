@@ -40,6 +40,10 @@ router = APIRouter(
 - 적립 여부는 `GET /api/store/qr-tokens/{id}`로 폴링한다.""",
     response_description="발급된 QR",
     responses={
+        403: {
+            "model": ErrorResponse,
+            "description": "`MANUAL_DISABLED`: 점주가 수동 발급을 꺼 둠 (`state=manual`만 해당)",
+        },
         422: {
             "model": ErrorResponse,
             "description": "`state` 없음/잘못됨, `manual`인데 `reason` 없음, "

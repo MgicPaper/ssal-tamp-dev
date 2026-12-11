@@ -68,6 +68,7 @@
 | `TOKEN_EXPIRED` | 410 | 만료된 QR |
 | `VALIDATION_ERROR` | 422 | 입력 형식 오류 (`message`에 위치 표시, 예: `Invalid request: body.reason`) |
 | `COOLDOWN` | 429 | 같은 매장 재적립 대기 시간. `Retry-After`(초) 포함 |
+| `MANUAL_DISABLED` | 403 | 점주가 수동 발급을 꺼 둔 매장 |
 | `RATE_LIMITED` | 429 | 요청 과다 (QR 발급 상한, nginx 제한). `Retry-After`(초) 포함 |
 | `METHOD_NOT_ALLOWED` | 405 | 허용되지 않은 메서드 |
 | `INTERNAL_ERROR` | 500 | 서버 오류 |
@@ -104,6 +105,8 @@
 | POST | `/api/admin/stores/{public_id}/qr-tokens` | 세션+owner | 수동 QR 발급 |
 | GET | `/api/admin/stores/{public_id}/qr-tokens` | 세션+owner | 발급 기록 |
 | GET | `/api/admin/stores/{public_id}/qr-tokens/{id}` | 세션+owner | 수동 QR 상태 조회 |
+| GET | `/api/admin/stores/{public_id}/settings` | 세션+owner | 매장 설정 조회 |
+| PATCH | `/api/admin/stores/{public_id}/settings` | 세션+owner | 수동 발급 켜기/끄기 |
 | GET | `/api/admin/stores/{public_id}/stats?days=` | 세션+owner | 발급·적립 통계 |
 | GET | `/api/auth/dev/status` | - | 개발용 로그인 사용 가능 여부 (dev 전용) |
 | POST | `/api/auth/dev/login` | - | 개발용 로그인 (dev 전용) |
@@ -156,6 +159,7 @@ curl -X POST "$BASE/api/store/qr-tokens?state=manual" \
 
 **에러**
 - `422 VALIDATION_ERROR`: `state` 없음/잘못된 값, `manual`인데 `reason` 없음, `auto`인데 `reason` 있음
+- `403 MANUAL_DISABLED`: 점주가 수동 발급을 꺼 둠 (`state=manual`만 해당)
 - `429 RATE_LIMITED`: 매장당 시간당 발급 상한 초과 (기본 120개/시간, `Retry-After` 포함)
 
 ### GET `/api/store/qr-tokens/{id}`
@@ -329,6 +333,7 @@ QR 토큰으로 적립한다. `/c/:token` 화면이 로그인 확인 후 자동�
 **Body** `{ "reason": "card terminal down" }` (필수, 1~200자)
 
 **201** §5 발급 응답과 같다. 항상 `state: "manual"`, 발급자는 로그인한 점주로 기록된다.
+- `403 MANUAL_DISABLED`: 수동 발급을 꺼 둔 매장
 - `429 RATE_LIMITED`: 기기 발급과 같은 매장당 시간당 상한을 공유
 
 ### GET `/api/admin/stores/{public_id}/qr-tokens?limit=50&before=<id>`
@@ -364,6 +369,13 @@ QR 토큰으로 적립한다. `/c/:token` 화면이 로그인 확인 후 자동�
 ### GET `/api/admin/stores/{public_id}/qr-tokens/{id}`
 
 수동 발급 QR의 적립 여부 폴링. 응답은 §5 상태 조회와 같다. 다른 매장/없는 id는 `404 TOKEN_INVALID`.
+
+### GET · PATCH `/api/admin/stores/{public_id}/settings`
+
+**Body (PATCH)** / **200** `{ "manual_issue_enabled": false }` (기본 `true`)
+
+- `false`면 매장 기기(`state=manual`)와 점주 화면의 수동 발급이 모두 `403 MANUAL_DISABLED`. 자동 발급은 그대로 된다.
+- 즉시 적용되고 멱등이다. 이미 발급된 QR은 만료될 때까지 적립할 수 있다.
 
 ### GET `/api/admin/stores/{public_id}/stats?days=7`
 

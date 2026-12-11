@@ -63,6 +63,7 @@ async def test_app_error_headers(c: AsyncClient) -> None:
         (AppError.token_used, "TOKEN_USED", 409),
         (AppError.cooldown, "COOLDOWN", 429),
         (AppError.rate_limited, "RATE_LIMITED", 429),
+        (AppError.manual_disabled, "MANUAL_DISABLED", 403),
     ],
 )
 def test_contract_codes(factory, code: str, status: int) -> None:

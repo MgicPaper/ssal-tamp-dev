@@ -69,6 +69,7 @@ const ERROR_STATUS: Record<ErrorCode, number> = {
   KAKAO_LOGIN_FAILED: 502,
   KAKAO_NOT_CONFIGURED: 503,
   NOT_FOUND: 404,
+  MANUAL_DISABLED: 403,
   NETWORK: 0,
   UNKNOWN: 500,
 };
@@ -201,6 +202,8 @@ function createState() {
       seedKey("demo", "key-2", "예전 계산대", 90, true, true),
       seedKey("bakery", "key-3", "베이커리 키오스크", 5, false, false),
     ],
+    /** Stores whose owner switched manual issuance off. */
+    manualOff: new Set<string>(),
     /** One entry per coupon issued, for stats. */
     couponLog: [1, 3, 6, 9, 15, 22].map((d) => ({ storeId: "demo", at: Date.now() - d * DAY })),
     /** Consumed ad-hoc /c/<anything> tokens -> who consumed them and where. */
@@ -283,6 +286,7 @@ function issueToken(
   issuedBy: IssuanceRecord["issued_by"],
   ttl: number,
 ): QrTokenIssued {
+  if (state === "manual" && st().manualOff.has(storeId)) fail("MANUAL_DISABLED", "manual issuance is off");
   const now = Date.now();
   const t: MockToken = {
     id: randomToken(9),
@@ -510,6 +514,17 @@ export const mockApi: Api = {
       const key = st().keys.find((k) => k.id === keyId && k.storeId === storeId);
       if (!key) fail("NOT_FOUND", "not found");
       key.revoked_at ??= new Date().toISOString(); // idempotent
+    }),
+
+  adminSettings: (publicId, signal) =>
+    delay(() => ({ manual_issue_enabled: !st().manualOff.has(requireOwner(publicId)) }), signal),
+
+  adminUpdateSettings: (publicId, settings) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      if (settings.manual_issue_enabled) st().manualOff.delete(storeId);
+      else st().manualOff.add(storeId);
+      return { ...settings };
     }),
 
   adminIssueQr: (publicId, reason) =>

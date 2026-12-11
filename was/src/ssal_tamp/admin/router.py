@@ -33,6 +33,7 @@ from ssal_tamp.schemas import (
     StoreKeyCreateResponse,
     StoreKeyResponse,
     StoreRef,
+    StoreSettings,
 )
 from ssal_tamp.services import claim_audit, qr_tokens
 from ssal_tamp.services.store_keys import new_store_key
@@ -153,6 +154,36 @@ async def revoke_key(
     await db.commit()
 
 
+@store_router.get(
+    "/settings",
+    response_model=StoreSettings,
+    summary="매장 설정 조회",
+)
+async def get_store_settings(owned: OwnedStore = Depends(get_owned_store)) -> StoreSettings:
+    return StoreSettings(manual_issue_enabled=owned.store.manual_issue_enabled)
+
+
+@store_router.patch(
+    "/settings",
+    response_model=StoreSettings,
+    summary="수동 발급 켜기/끄기",
+    description="즉시 효력: 끄면 이 응답 이후로 수동 QR이 발급되지 않는다. 끄기 전에 이미 발급된 "
+    "QR은 만료(기본 5분)될 때까지 적립할 수 있다. 같은 값을 다시 보내도 된다.",
+)
+async def update_store_settings(
+    body: StoreSettings,
+    owned: OwnedStore = Depends(get_owned_store),
+    db: AsyncSession = Depends(get_session),
+) -> StoreSettings:
+    await db.execute(
+        update(Store)
+        .where(Store.id == owned.store.id)
+        .values(manual_issue_enabled=body.manual_issue_enabled)
+    )
+    await db.commit()
+    return body
+
+
 @store_router.post(
     "/qr-tokens",
     status_code=201,
@@ -162,10 +193,14 @@ async def revoke_key(
     '`state: "manual"`, 발급자는 로그인한 점주로 기록된다. 적립 여부는 '
     "`GET .../qr-tokens/{token_id}`로 폴링한다.",
     responses={
+        403: {
+            "model": ErrorResponse,
+            "description": "`MANUAL_DISABLED`: 수동 발급을 꺼 둔 매장",
+        },
         429: {
             "model": ErrorResponse,
             "description": "`RATE_LIMITED`: 기기 발급과 공유하는 매장당 시간당 상한 초과",
-        }
+        },
     },
 )
 async def issue_manual_token(

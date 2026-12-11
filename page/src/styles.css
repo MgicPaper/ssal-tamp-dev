@@ -521,6 +521,10 @@ input {
   background: var(--surface);
 }
 
+.switch {
+  margin-bottom: 16px;
+}
+
 .choice input {
   min-height: 0;
   width: 24px;

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import CHAR, CheckConstraint, ForeignKey, String, Text
+from sqlalchemy import CHAR, CheckConstraint, ForeignKey, String, Text, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ssal_tamp.models.base import (
@@ -27,6 +27,8 @@ class Store(Base):
     stamp_goal: Mapped[int] = mapped_column(default=10)
     reward_text: Mapped[str] = mapped_column(String(255), default="")
     cooldown_sec: Mapped[int] = mapped_column(default=600)
+    # Owner's switch: False refuses every manual issuance (device key and /admin).
+    manual_issue_enabled: Mapped[bool] = mapped_column(default=True, server_default=true())
     is_promoted: Mapped[bool] = mapped_column(default=False, index=True)
     promo_text: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)

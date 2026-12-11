@@ -62,6 +62,11 @@ export interface Claimer {
   repeat_warning: boolean;
 }
 
+export interface StoreSettings {
+  /** false: the server refuses every manual issuance for this store (403 MANUAL_DISABLED). */
+  manual_issue_enabled: boolean;
+}
+
 export interface StoreStats {
   days: number;
   issued: { auto: number; manual: number };
@@ -143,6 +148,7 @@ export type ErrorCode =
   | "KAKAO_LOGIN_FAILED"
   | "KAKAO_NOT_CONFIGURED"
   | "NOT_FOUND"
+  | "MANUAL_DISABLED"
   // client-side only:
   | "NETWORK"
   | "UNKNOWN";
@@ -194,6 +200,8 @@ export interface Api {
   adminKeys(publicId: string, signal?: AbortSignal): Promise<DeviceKey[]>;
   adminCreateKey(publicId: string, label: string): Promise<CreatedDeviceKey>;
   adminRevokeKey(publicId: string, keyId: string): Promise<void>;
+  adminSettings(publicId: string, signal?: AbortSignal): Promise<StoreSettings>;
+  adminUpdateSettings(publicId: string, settings: StoreSettings): Promise<StoreSettings>;
   adminIssueQr(publicId: string, reason: string): Promise<QrTokenIssued>;
   adminQrState(publicId: string, id: string, signal?: AbortSignal): Promise<QrTokenState>;
   adminQrLog(publicId: string, query: QrLogQuery, signal?: AbortSignal): Promise<IssuanceRecord[]>;

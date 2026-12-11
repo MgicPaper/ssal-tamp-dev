@@ -11,6 +11,7 @@ from ssal_tamp.schemas.admin import (
     StoreKeyCreateRequest,
     StoreKeyCreateResponse,
     StoreKeyResponse,
+    StoreSettings,
 )
 from ssal_tamp.schemas.auth import MeResponse
 from ssal_tamp.schemas.common import (
@@ -59,4 +60,5 @@ __all__ = [
     "StoreKeyCreateResponse",
     "StoreKeyResponse",
     "StoreRef",
+    "StoreSettings",
 ]

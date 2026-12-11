@@ -40,6 +40,7 @@ Swagger에서 세션 API를 시험하려면 같은 브라우저에서 먼저 로
 | `VALIDATION_ERROR` | 422 | 입력 오류. `message`에 위치 (예: `Invalid request: body.reason`) |
 | `COOLDOWN` | 429 | 같은 매장 재적립 대기. `Retry-After`(초) 포함 |
 | `RATE_LIMITED` | 429 | 요청 과다. `Retry-After`(초) 포함 |
+| `MANUAL_DISABLED` | 403 | 점주가 수동 발급을 꺼 둔 매장 |
 
 ## 공통
 

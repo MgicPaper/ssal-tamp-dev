@@ -14,6 +14,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   KAKAO_LOGIN_FAILED: "카카오 로그인에 실패했어요. 잠시 후 다시 시도해주세요.",
   KAKAO_NOT_CONFIGURED: "지금은 카카오 로그인을 사용할 수 없어요. 잠시 후 다시 시도해주세요.",
   NOT_FOUND: "찾을 수 없거나 접근 권한이 없어요.",
+  MANUAL_DISABLED: "점주가 수동 발급을 꺼 두었어요. 필요하면 점주에게 문의해주세요.",
   NETWORK: "인터넷 연결을 확인한 뒤 다시 시도해주세요.",
   UNKNOWN: "일시적인 오류가 발생했어요. 잠시 후 다시 시도해주세요.",
 };

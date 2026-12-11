@@ -88,6 +88,7 @@ def test_qr_audit_migration_keeps_data_both_ways(tmp_path: Path) -> None:
             ).one()
             assert tuple(row) == ("manual", None, None, None, None)
             assert conn.scalar(text("SELECT last_used_at FROM store_keys")) is None
+            assert conn.scalar(text("SELECT manual_issue_enabled FROM stores")) == 1
         # The backfill default is gone: a new row has to state it.
         with pytest.raises(IntegrityError), eng.begin() as conn:
             conn.execute(old_token, {"id": "t2"})

@@ -239,6 +239,8 @@ ADMIN_ROUTES = [
     ("POST", "/qr-tokens", {"reason": "r"}),
     ("GET", "/qr-tokens", None),
     ("GET", "/stats", None),
+    ("GET", "/settings", None),
+    ("PATCH", "/settings", {"manual_issue_enabled": False}),
 ]
 
 
@@ -422,6 +424,60 @@ async def test_hourly_cap_is_shared_across_paths(ctx: Ctx, monkeypatch: pytest.M
         assert (res.status_code, err(res)) == (429, "RATE_LIMITED")
         assert int(res.headers["Retry-After"]) > 0
     assert len(await token_rows(ctx)) == 3
+
+
+# --- manual issuance switch --------------------------------------------------------------
+
+
+async def test_owner_switches_manual_issuance_off_and_on(ctx: Ctx) -> None:
+    store, key, _ = await owner_world(ctx)
+    _, other_key = await ctx.make_store()
+    settings = url(store, "/settings")
+
+    async def manual() -> list:
+        return [
+            await store_issue(ctx, key, "?state=manual", {"reason": "r"}),
+            await ctx.client.post(url(store, "/qr-tokens"), json={"reason": "r"}),
+        ]
+
+    assert (await ctx.client.get(settings)).json() == {"manual_issue_enabled": True}  # default
+    [pending, _] = await manual()
+
+    for _ in range(2):  # idempotent
+        res = await ctx.client.patch(settings, json={"manual_issue_enabled": False})
+        assert (res.status_code, res.json()) == (200, {"manual_issue_enabled": False})
+    assert (await ctx.client.get(settings)).json() == {"manual_issue_enabled": False}
+    for res in await manual():
+        assert (res.status_code, err(res)) == (403, "MANUAL_DISABLED")
+    assert len(await token_rows(ctx)) == 2
+    # Untouched: automatic issuance, other stores, and QRs that were already out.
+    assert (await store_issue(ctx, key, "?state=auto")).status_code == 201
+    assert (await store_issue(ctx, other_key, "?state=manual", {"reason": "r"})).status_code == 201
+    assert (await ctx.claim(token_of(pending.json()))).status_code == 200
+
+    res = await ctx.client.patch(settings, json={"manual_issue_enabled": True})
+    assert res.json() == {"manual_issue_enabled": True}
+    assert [r.status_code for r in await manual()] == [201, 201]
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"manual_issue_enabled": None}, {"manual_issue_enabled": "false"}]
+)
+async def test_manual_switch_validation(ctx: Ctx, body: dict) -> None:
+    store, _, _ = await owner_world(ctx)
+    res = await ctx.client.patch(url(store, "/settings"), json=body)
+    assert (res.status_code, err(res)) == (422, "VALIDATION_ERROR")
+
+
+async def test_manual_switch_needs_trusted_origin(ctx: Ctx) -> None:
+    store, _, _ = await owner_world(ctx)
+    res = await ctx.client.patch(
+        url(store, "/settings"),
+        json={"manual_issue_enabled": False},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert (res.status_code, err(res)) == (403, "CSRF_REJECTED")
+    assert (await ctx.client.get(url(store, "/settings"))).json() == {"manual_issue_enabled": True}
 
 
 # --- issuance log ---------------------------------------------------------------------

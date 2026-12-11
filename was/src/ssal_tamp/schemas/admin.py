@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, Field, StringConstraints
+from pydantic import AwareDatetime, Field, StrictBool, StringConstraints
 
 from ssal_tamp.schemas.common import ApiModel, StoreRef
 from ssal_tamp.schemas.store import QrState, QrTokenStatusValue, Reason
@@ -38,6 +38,13 @@ class StoreKeyCreateResponse(ApiModel):
     key: str = Field(
         description="키 원문. **이 응답에서 한 번만** 나온다. 기기의 `X-Store-Key` 헤더에 넣는다",
         examples=["sk_live_<43자 난수>"],
+    )
+
+
+class StoreSettings(ApiModel):
+    manual_issue_enabled: StrictBool = Field(
+        description="수동 QR 발급 허용 여부. `false`면 매장 기기와 점주 화면 모두 수동 발급이 "
+        "`403 MANUAL_DISABLED`로 거절된다. 자동 발급에는 영향이 없다"
     )
 
 
