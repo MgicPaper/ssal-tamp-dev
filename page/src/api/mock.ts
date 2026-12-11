@@ -47,6 +47,7 @@ import {
   type QrTokenIssued,
   type QrTokenStatus,
   type StoreRef,
+  type StoreSettings,
 } from "./types";
 
 const STORES: Record<string, StoreRef & { goal: number; reward_text: string; promo_text: string | null }> = {
@@ -54,6 +55,9 @@ const STORES: Record<string, StoreRef & { goal: number; reward_text: string; pro
   bakery: { public_id: "01JDEMOBAKERY00000000000000", name: "밀가루 베이커리", goal: 8, reward_text: "식빵 1개 무료", promo_text: "첫 방문 스탬프 +1" },
   tea: { public_id: "01JDEMOTEA000000000000000000", name: "찻잎 다방", goal: 12, reward_text: "음료 1잔 무료", promo_text: null },
 };
+
+/** Cooldowns changed in /admin (the mock claim flow does not enforce them). */
+const COOLDOWNS = new Map<string, number>();
 
 const ERROR_STATUS: Record<ErrorCode, number> = {
   UNAUTHORIZED: 401,
@@ -70,6 +74,7 @@ const ERROR_STATUS: Record<ErrorCode, number> = {
   KAKAO_NOT_CONFIGURED: 503,
   NOT_FOUND: 404,
   MANUAL_DISABLED: 403,
+  USER_NOT_FOUND: 404,
   NETWORK: 0,
   UNKNOWN: 500,
 };
@@ -336,6 +341,16 @@ function claimerOf(t: MockToken): IssuanceRecord["claimed_by"] {
   return { code: claimedBy, manual_claims_7d: n, repeat_warning: t.state === "manual" && n >= 3 };
 }
 
+function settingsOf(storeId: keyof typeof STORES): StoreSettings {
+  const { name, goal } = STORES[storeId]!;
+  return {
+    name,
+    stamp_goal: goal,
+    cooldown_sec: COOLDOWNS.get(String(storeId)) ?? 600,
+    manual_issue_enabled: !st().manualOff.has(String(storeId)),
+  };
+}
+
 /** Session + owner membership; anything else about the store is hidden behind 404. */
 function requireOwner(publicId: string): keyof typeof STORES {
   const user = currentUser();
@@ -517,14 +532,28 @@ export const mockApi: Api = {
     }),
 
   adminSettings: (publicId, signal) =>
-    delay(() => ({ manual_issue_enabled: !st().manualOff.has(requireOwner(publicId)) }), signal),
+    delay(() => settingsOf(requireOwner(publicId)), signal),
 
-  adminUpdateSettings: (publicId, settings) =>
+  adminUpdateSettings: (publicId, change) =>
     delay(() => {
       const storeId = requireOwner(publicId);
-      if (settings.manual_issue_enabled) st().manualOff.delete(storeId);
-      else st().manualOff.add(storeId);
-      return { ...settings };
+      if (change.name !== undefined) STORES[storeId]!.name = change.name.trim();
+      if (change.stamp_goal !== undefined) STORES[storeId]!.goal = change.stamp_goal;
+      if (change.cooldown_sec !== undefined) COOLDOWNS.set(storeId, change.cooldown_sec);
+      if (change.manual_issue_enabled === true) st().manualOff.delete(storeId);
+      if (change.manual_issue_enabled === false) st().manualOff.add(storeId);
+      return settingsOf(storeId);
+    }),
+
+  adminTransferStore: (publicId, newOwnerId) =>
+    delay(() => {
+      const storeId = requireOwner(publicId);
+      const from = currentUser().id;
+      if (newOwnerId === from) fail("VALIDATION_ERROR", "new_owner_id");
+      if (![...st().users.values()].some((u) => u.id === newOwnerId)) fail("USER_NOT_FOUND", "no such user");
+      st().owners.get(from)!.delete(storeId);
+      const theirs = st().owners.get(newOwnerId) ?? new Set<string>();
+      st().owners.set(newOwnerId, theirs.add(storeId));
     }),
 
   adminIssueQr: (publicId, reason) =>

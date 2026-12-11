@@ -64,6 +64,7 @@ async def test_app_error_headers(c: AsyncClient) -> None:
         (AppError.cooldown, "COOLDOWN", 429),
         (AppError.rate_limited, "RATE_LIMITED", 429),
         (AppError.manual_disabled, "MANUAL_DISABLED", 403),
+        (AppError.user_not_found, "USER_NOT_FOUND", 404),
     ],
 )
 def test_contract_codes(factory, code: str, status: int) -> None:

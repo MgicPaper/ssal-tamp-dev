@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent } from "react";
 import { KeysPanel } from "./KeysPanel";
 import { LogPanel } from "./LogPanel";
 import { ManualQrPanel } from "./ManualQrPanel";
+import { SettingsPanel } from "./SettingsPanel";
 import { StatsPanel } from "./StatsPanel";
 import type { PanelProps } from "./types";
 
@@ -10,12 +11,19 @@ const TABS = [
   { id: "qr", label: "수동 QR 발급" },
   { id: "log", label: "발급 기록" },
   { id: "stats", label: "통계" },
+  { id: "settings", label: "매장 설정" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
 
+interface Props extends PanelProps {
+  storeName: string;
+  onRenamed: (name: string) => void;
+  onTransferred: () => void;
+}
+
 /** Tabbed management of one store. Mount with `key={publicId}` so state never leaks across stores. */
-export function StoreAdmin(props: PanelProps) {
+export function StoreAdmin({ storeName, onRenamed, onTransferred, ...props }: Props) {
   const [active, setActive] = useState<TabId>("keys");
   // Bumped when a manual QR settles, so an open log reloads once.
   const [logVersion, setLogVersion] = useState(0);
@@ -66,6 +74,9 @@ export function StoreAdmin(props: PanelProps) {
           {t.id === "qr" && <ManualQrPanel {...props} onSettled={() => setLogVersion((n) => n + 1)} />}
           {/* Log and stats mount on demand so they are fresh each time. */}
           {t.id === "log" && active === "log" && <LogPanel {...props} refreshKey={logVersion} />}
+          {t.id === "settings" && active === "settings" && (
+            <SettingsPanel {...props} storeName={storeName} onRenamed={onRenamed} onTransferred={onTransferred} />
+          )}
           {t.id === "stats" && active === "stats" && <StatsPanel {...props} />}
         </div>
       ))}

@@ -41,6 +41,7 @@ Swagger에서 세션 API를 시험하려면 같은 브라우저에서 먼저 로
 | `COOLDOWN` | 429 | 같은 매장 재적립 대기. `Retry-After`(초) 포함 |
 | `RATE_LIMITED` | 429 | 요청 과다. `Retry-After`(초) 포함 |
 | `MANUAL_DISABLED` | 403 | 점주가 수동 발급을 꺼 둔 매장 |
+| `USER_NOT_FOUND` | 404 | 점주 변경 대상 회원이 없음 (탈퇴 포함) |
 
 ## 공통
 

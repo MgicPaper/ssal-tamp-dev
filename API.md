@@ -69,6 +69,7 @@
 | `VALIDATION_ERROR` | 422 | 입력 형식 오류 (`message`에 위치 표시, 예: `Invalid request: body.reason`) |
 | `COOLDOWN` | 429 | 같은 매장 재적립 대기 시간. `Retry-After`(초) 포함 |
 | `MANUAL_DISABLED` | 403 | 점주가 수동 발급을 꺼 둔 매장 |
+| `USER_NOT_FOUND` | 404 | 점주 변경 대상이 없는 회원이거나 탈퇴한 회원 |
 | `RATE_LIMITED` | 429 | 요청 과다 (QR 발급 상한, nginx 제한). `Retry-After`(초) 포함 |
 | `METHOD_NOT_ALLOWED` | 405 | 허용되지 않은 메서드 |
 | `INTERNAL_ERROR` | 500 | 서버 오류 |
@@ -106,7 +107,8 @@
 | GET | `/api/admin/stores/{public_id}/qr-tokens` | 세션+owner | 발급 기록 |
 | GET | `/api/admin/stores/{public_id}/qr-tokens/{id}` | 세션+owner | 수동 QR 상태 조회 |
 | GET | `/api/admin/stores/{public_id}/settings` | 세션+owner | 매장 설정 조회 |
-| PATCH | `/api/admin/stores/{public_id}/settings` | 세션+owner | 수동 발급 켜기/끄기 |
+| PATCH | `/api/admin/stores/{public_id}/settings` | 세션+owner | 매장 이름·목표·쿨타임·수동 발급 변경 |
+| POST | `/api/admin/stores/{public_id}/transfer` | 세션+owner | 점주 변경 |
 | GET | `/api/admin/stores/{public_id}/stats?days=` | 세션+owner | 발급·적립 통계 |
 | GET | `/api/auth/dev/status` | - | 개발용 로그인 사용 가능 여부 (dev 전용) |
 | POST | `/api/auth/dev/login` | - | 개발용 로그인 (dev 전용) |
@@ -297,7 +299,7 @@ QR 토큰으로 적립한다. `/c/:token` 화면이 로그인 확인 후 자동�
 - 내가 owner가 아닌 매장(없는 매장 포함): `404 NOT_FOUND` (존재 여부를 숨김)
 - POST는 `Origin` 검사 대상 (§2)
 
-점주 등록은 운영자 스크립트 `add_owner`로만 한다 (README 참고). 셀프 가입·업체 등록 API는 없다.
+최초 점주 등록은 운영자 스크립트 `add_owner`로만 한다 ([`was/README.md`](was/README.md)). 이후 매장 관리는 점주가 한다. 셀프 가입·업체 등록 API는 없다.
 
 ### GET `/api/admin/stores`
 
@@ -372,10 +374,29 @@ QR 토큰으로 적립한다. `/c/:token` 화면이 로그인 확인 후 자동�
 
 ### GET · PATCH `/api/admin/stores/{public_id}/settings`
 
-**Body (PATCH)** / **200** `{ "manual_issue_enabled": false }` (기본 `true`)
+**200** (GET, PATCH 공통)
+```json
+{ "name": "데모 카페", "stamp_goal": 10, "cooldown_sec": 600, "manual_issue_enabled": true }
+```
 
-- `false`면 매장 기기(`state=manual`)와 점주 화면의 수동 발급이 모두 `403 MANUAL_DISABLED`. 자동 발급은 그대로 된다.
-- 즉시 적용되고 멱등이다. 이미 발급된 QR은 만료될 때까지 적립할 수 있다.
+**Body (PATCH)** 바꿀 항목만 보낸다 (최소 1개, `null` 불가). 즉시 적용되고 멱등이다.
+
+| 항목 | 규칙 | 적용 |
+|---|---|---|
+| `name` | 앞뒤 공백 제거 후 1~100자 | |
+| `stamp_goal` | 정수 1~50 | 모은 스탬프는 그대로. 낮춘 목표를 이미 채운 손님은 **다음 적립 때** 쿠폰을 받는다 |
+| `cooldown_sec` | 정수 0~604800 (7일), 0이면 제한 없음 | 이미 대기 중인 손님에게도 적용 |
+| `manual_issue_enabled` | boolean | `false`면 매장 기기(`state=manual`)와 점주 화면의 수동 발급이 모두 `403 MANUAL_DISABLED`. 자동 발급은 그대로. 이미 발급된 QR은 만료될 때까지 유효 |
+
+### POST `/api/admin/stores/{public_id}/transfer`
+
+점주 변경. 내 점주 권한을 다른 회원에게 넘긴다.
+
+**Body** `{ "new_owner_id": "0193..." }` (새 점주의 회원 id, `GET /api/auth/me`의 `id`)
+
+**204**
+- 넘기는 즉시 나는 이 매장에 접근할 수 없다(`404 NOT_FOUND`). 다른 공동 점주와 기기 키는 그대로다.
+- `404 USER_NOT_FOUND`: 없는 회원이거나 탈퇴한 회원. `422`: 자기 자신.
 
 ### GET `/api/admin/stores/{public_id}/stats?days=7`
 
@@ -450,5 +471,5 @@ nginx가 클라이언트 IP 기준으로 제한한다. 초과 시 `429 RATE_LIMI
 | `POST /api/pos/v1/qr-tokens` | POS/키오스크 연동. 단말 서명 + `order_ref`(매장 내 UNIQUE)로 결제 1건당 QR 1개 보장, 항상 `state=auto` |
 | 쿠폰 사용 | 고객 화면의 일회용 코드를 점원이 확인하는 역방향 방식 |
 | 직원 관리 | owner가 `staff` 초대·권한 관리 |
-| 매장 설정 | 매장 이름, 목표 개수, 보상·행사 문구 수정 |
+| 매장 설정 추가 | 보상·행사 문구 수정 |
 | 업체 등록 | 화면에서 업체 신청 → 운영자 승인 (현재는 `add_owner` 스크립트) |

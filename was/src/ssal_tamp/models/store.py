@@ -15,6 +15,11 @@ from ssal_tamp.models.base import (
 ROLE_OWNER = "owner"
 ROLE_STAFF = "staff"
 
+# Limits for what operators and owners may set (the SPA draws at most 50 stamps).
+STORE_NAME_MAX = 100
+STAMP_GOAL_MAX = 50
+COOLDOWN_SEC_MAX = 7 * 24 * 60 * 60
+
 
 class Store(Base):
     __tablename__ = "stores"
@@ -23,7 +28,7 @@ class Store(Base):
     public_id: Mapped[str] = mapped_column(
         String(PUBLIC_ID_LEN), unique=True, default=new_public_id
     )
-    name: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(STORE_NAME_MAX))
     stamp_goal: Mapped[int] = mapped_column(default=10)
     reward_text: Mapped[str] = mapped_column(String(255), default="")
     cooldown_sec: Mapped[int] = mapped_column(default=600)

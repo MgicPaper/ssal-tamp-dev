@@ -15,6 +15,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "KAKAO_NOT_CONFIGURED",
   "NOT_FOUND",
   "MANUAL_DISABLED",
+  "USER_NOT_FOUND",
 ]);
 
 /** `Retry-After` is either delta-seconds or an HTTP-date. */
@@ -127,8 +128,10 @@ export const httpApi: Api = {
   adminRevokeKey: (publicId, keyId) =>
     request(`/api/admin/stores/${seg(publicId)}/keys/${seg(keyId)}/revoke`, { method: "POST" }),
   adminSettings: (publicId, signal) => request(`/api/admin/stores/${seg(publicId)}/settings`, { signal }),
-  adminUpdateSettings: (publicId, settings) =>
-    request(`/api/admin/stores/${seg(publicId)}/settings`, { method: "PATCH", body: settings }),
+  adminUpdateSettings: (publicId, change) =>
+    request(`/api/admin/stores/${seg(publicId)}/settings`, { method: "PATCH", body: change }),
+  adminTransferStore: (publicId, newOwnerId) =>
+    request(`/api/admin/stores/${seg(publicId)}/transfer`, { method: "POST", body: { new_owner_id: newOwnerId } }),
   adminIssueQr: (publicId, reason) =>
     request(`/api/admin/stores/${seg(publicId)}/qr-tokens`, { method: "POST", body: { reason } }),
   adminQrState: (publicId, id, signal) =>
