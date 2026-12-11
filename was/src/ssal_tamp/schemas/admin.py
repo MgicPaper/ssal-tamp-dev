@@ -100,7 +100,7 @@ class StoreTransferRequest(ApiModel):
     new_owner_id: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=PUBLIC_ID_LEN)
     ] = Field(
-        description="새 점주의 회원 id. 새 점주가 로그인한 뒤 `GET /api/auth/me`(점주 관리 화면의 "
+        description="새 점주의 회원 id. 새 점주가 로그인한 뒤 `GET /api/auth/me`(매장관리 화면의 "
         '"내 ID")에서 확인한다'
     )
 

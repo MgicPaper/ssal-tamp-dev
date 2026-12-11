@@ -94,7 +94,7 @@ export function TransferSection({ publicId, storeName, onAccessError, onTransfer
             onChange={(e) => setNewOwnerId(e.target.value)}
           />
           <p id="transfer-id-hint" className="hint field-hint">
-            새 점주가 카카오로 로그인한 뒤 이 '점주 관리' 화면에서 '내 ID'를 복사해 보내주면 돼요.
+            새 점주가 카카오로 로그인한 뒤 이 '매장관리' 화면에서 '내 ID'를 복사해 보내주면 돼요.
           </p>
           <label className="check-row">
             <input type="checkbox" checked={acknowledged} disabled={busy} onChange={(e) => setAcknowledged(e.target.checked)} />

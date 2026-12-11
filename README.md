@@ -279,7 +279,7 @@ Tailscale이 `https://<PC이름>.<tailnet>.ts.net` 고정 https 주소로 `127.0
 5. 실행(코드를 고칠 때마다 같은 명령으로 재배포, 주소는 그대로):
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File deployunnel-up.ps1 -ExternalDb
+   powershell -ExecutionPolicy Bypass -File deploy\funnel-up.ps1 -ExternalDb
    ```
 
    출력된 Redirect URI(`https://<name>.ts.net/api/auth/kakao/callback`)를 카카오 콘솔에 **한 번만** 등록합니다.
