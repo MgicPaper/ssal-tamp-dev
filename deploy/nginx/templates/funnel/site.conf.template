@@ -1,0 +1,23 @@
+# Funnel mode (compose.funnel.yml): plain HTTP on 8080, published on the host's loopback only.
+# Tailscale Funnel (on the host) terminates TLS and proxies here, appending the visitor's
+# address to X-Forwarded-For. Rendered by the nginx image's envsubst step (limited to
+# BACKEND_SUBNET) into /etc/nginx/conf.d/site.conf.
+#
+# No HSTS: $https is empty on this plain-HTTP listener, so the $hsts_header map yields nothing
+# (a personal test host should not be pinned by a dev stack).
+include /etc/nginx/snippets/upstream-docker.conf;
+
+server {
+    listen 8080 default_server;
+    server_name _;
+
+    # Docker Desktop NATs host->container traffic, so the TCP peer is the network gateway,
+    # which lives in the backend subnet. Trust X-Forwarded-For only from there and take its
+    # LAST entry (real_ip_recursive off): the one Tailscale appended, not anything the
+    # visitor sent.
+    set_real_ip_from ${BACKEND_SUBNET};
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive off;
+
+    include /etc/nginx/snippets/app.conf;
+}

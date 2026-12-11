@@ -304,8 +304,24 @@ input {
   box-shadow: var(--shadow);
 }
 
+.user-bar {
+  flex-wrap: wrap;
+  padding: 14px 14px 14px 18px;
+}
+
 .user-bar p {
+  flex: 1 1 100%;
   margin: 0;
+}
+
+.user-actions {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 100%;
+}
+
+.user-actions .btn {
+  flex: 1;
 }
 
 .count-line {

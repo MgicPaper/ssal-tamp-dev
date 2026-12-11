@@ -90,7 +90,7 @@ export function AdminPage() {
   return (
     <div className="page admin">
       <h1 ref={headingRef} tabIndex={-1}>
-        점주 관리
+        매장관리
       </h1>
       <LiveStatus tone={notice.tone}>{notice.text}</LiveStatus>
 
