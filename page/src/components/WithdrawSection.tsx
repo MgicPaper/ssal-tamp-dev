@@ -11,7 +11,7 @@ interface Props {
 
 /**
  * "회원 탈퇴" with an explicit confirmation step. Irreversible on the server
- * (ARCHITECTURE.md 3-1 회원 탈퇴): stamps and coupons are deleted and logging
+ * (ARCHITECTURE.md 3-1 회원 탈퇴): stamps, coupons and store memberships are deleted and logging
  * in again creates a new account from zero.
  */
 export function WithdrawSection({ onWithdrawn, onSessionLost }: Props) {
@@ -83,6 +83,10 @@ export function WithdrawSection({ onWithdrawn, onSessionLost }: Props) {
             <ul>
               <li>모은 스탬프와 쿠폰이 모두 영구 삭제돼요. 사용하지 않은 쿠폰도 사라져요.</li>
               <li>같은 카카오 계정으로 다시 로그인해도 새 계정으로 0개부터 시작해요.</li>
+              <li>
+                매장 관리 권한(점주·직원으로 등록된 정보)도 삭제돼요. 탈퇴 후에는 매장관리 화면에 들어갈 수 없고,
+                다시 가입해도 권한이 돌아오지 않아요.
+              </li>
               <li>카카오 계정 연결도 함께 끊어져요.</li>
             </ul>
           </div>
@@ -94,7 +98,7 @@ export function WithdrawSection({ onWithdrawn, onSessionLost }: Props) {
               onChange={(e) => setAcknowledged(e.target.checked)}
               disabled={busy}
             />
-            <span>스탬프와 쿠폰이 영구 삭제되는 것을 확인했어요.</span>
+            <span>스탬프, 쿠폰, 매장 관리 권한이 영구 삭제되는 것을 확인했어요.</span>
           </label>
           {error && (
             <p className="error-text" role="alert">

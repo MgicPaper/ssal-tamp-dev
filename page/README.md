@@ -30,7 +30,7 @@ The mock is tree-shaken out of normal builds.
   The countdown runs from `ttl_seconds` on a monotonic clock, not from `expires_at`.
   The "(모의) 손님이 스캔한 것으로 처리" button marks the QR as claimed so polling shows "적립 완료".
   Choose 자동 or 수동 (사유 required); the choice is remembered in memory until reload.
-- `/admin`: go there from the home "점주 관리" link or open `/admin` and log in.
+- `/admin`: go there from the home "매장관리" button or open `/admin` and log in.
   - Owner: the Kakao button ("데모 손님") owns two stores, with device keys, 64 + 6 issuance records
     (both states, "더 보기" on the first store) and stats.
   - Non-owner: any dev login ("테스트 손님 A") has an empty list and sees their own id to copy.

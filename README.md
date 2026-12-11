@@ -266,6 +266,28 @@ docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f DB/comp
 
 주소가 고정이라 카카오 콘솔 등록을 한 번만 하면 됩니다. `TUNNEL_TOKEN`은 비밀값이니 공유하지 마세요.
 
+### 고정 주소로 테스트하기 (Tailscale Funnel)
+
+Cloudflare quick tunnel은 주소가 바뀌고 약 18시간 뒤 만료됩니다. Tailscale Funnel은 PC에 설치한
+Tailscale이 `https://<PC이름>.<tailnet>.ts.net` 고정 https 주소로 `127.0.0.1:8080`(nginx)을 공개합니다.
+터널 모드와 같은 prod 설정(dev 로그인·docs 꺼짐, 카카오 로그인만)이고 `compose.tunnel.yml`/`compose.lan.yml`과 함께 쓰지 마세요.
+
+1. `winget install Tailscale.Tailscale` 후 로그인.
+2. Tailscale 관리 콘솔 > DNS에서 **MagicDNS**와 **HTTPS Certificates**를 켭니다.
+3. 처음 `tailscale funnel`을 실행하면 나오는 링크에서 이 tailnet의 Funnel을 허용합니다(1회).
+4. `deploy/was.env`에 `SESSION_SECRET`(32자 이상)과 카카오 키가 있어야 합니다(`tunnel-up.ps1`을 한 번 돌리면 SESSION_SECRET을 만들어 줍니다).
+5. 실행(코드를 고칠 때마다 같은 명령으로 재배포, 주소는 그대로):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File deploy\funnel-up.ps1 -ExternalDb
+   ```
+
+   출력된 Redirect URI(`https://<name>.ts.net/api/auth/kakao/callback`)를 카카오 콘솔에 **한 번만** 등록합니다.
+6. 끄기: `tailscale funnel --https=443 off` (그리고 필요하면 스크립트가 출력한 `docker compose ... down`).
+
+Funnel이 켜져 있는 동안 앱은 인터넷에 공개됩니다. nginx는 호스트 루프백에만 열리고, 방문자 IP는 Tailscale이
+붙인 `X-Forwarded-For`의 마지막 값만 신뢰합니다(`deploy/nginx/templates/funnel/`).
+
 #### 카카오 콘솔 (터널 모드)
 
 - Kakao Login > Redirect URI: `https://<tunnel>/api/auth/kakao/callback`. LAN 주소와 **함께**

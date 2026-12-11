@@ -1,0 +1,50 @@
+# Funnel mode: expose the local stack on a STABLE public https URL through Tailscale Funnel
+# (https://<machine>.<tailnet>.ts.net). Layer it on base + compose.dev.yml
+# (+ DB/compose.external-db.yml). Do NOT combine it with compose.lan.yml or compose.tunnel.yml.
+# Normally started by deploy/funnel-up.ps1:
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/compose.dev.yml -f deploy/compose.funnel.yml \
+#     --env-file deploy/.env up -d --build
+#
+# Tailscale runs on the HOST (not in a container): `tailscale funnel --bg 8080` terminates TLS
+# and forwards to 127.0.0.1:8080, which is nginx's host port below (loopback only).
+#
+# SECURITY: while Funnel is on, the stack is reachable from the whole internet. Like tunnel
+# mode this runs the backend as APP_ENV=prod (no /api/docs, no dev login, no dev CSRF
+# origins, Secure/__Host- cookies). Stop with `tailscale funnel reset` and/or `docker compose
+# <same -f/--env-file list> down`.
+#
+# The URL is stored in DEV_TUNNEL_URL (same variable as tunnel mode) so was.env handling is shared.
+
+x-funnel-env: &funnel-env
+  APP_ENV: prod
+  PUBLIC_BASE_URL: ${DEV_TUNNEL_URL:?set DEV_TUNNEL_URL in deploy/.env (deploy/funnel-up.ps1 does it)}
+  DEV_LOGIN_ENABLED: "false"
+  DEV_LOGIN_ALLOW_PRIVATE_NETWORK: "false"
+  ALLOWED_ORIGINS: ""
+
+services:
+  migrate:
+    environment:
+      <<: *funnel-env
+
+  cleanup:
+    environment:
+      <<: *funnel-env
+
+  was:
+    environment:
+      <<: *funnel-env
+      KAKAO_REDIRECT_URI: ${DEV_TUNNEL_URL:?set DEV_TUNNEL_URL in deploy/.env}/api/auth/kakao/callback
+
+  nginx:
+    # Loopback only: the host's tailscaled is the sole thing that reaches it.
+    ports: !override
+      - "127.0.0.1:${DEV_HTTP_PORT:-8080}:8080"
+    environment:
+      BACKEND_SUBNET: ${BACKEND_SUBNET:-172.30.80.0/24}
+      NGINX_ENVSUBST_FILTER: ^BACKEND_SUBNET$$
+    volumes: !override
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ./nginx/templates/funnel:/etc/nginx/templates:ro

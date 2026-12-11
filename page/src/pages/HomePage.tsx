@@ -143,18 +143,17 @@ export function HomePage() {
             <p>
               <strong>{session.me.nickname ?? "손님"}</strong>님, 반가워요
             </p>
-            <button type="button" className="btn btn-secondary btn-small" onClick={logout} disabled={loggingOut}>
-              {loggingOut ? "로그아웃 중…" : "로그아웃"}
-            </button>
+            <div className="user-actions">
+              {isMember && (
+                <Link to="/admin" className="btn btn-secondary btn-small">
+                  매장관리
+                </Link>
+              )}
+              <button type="button" className="btn btn-secondary btn-small" onClick={logout} disabled={loggingOut}>
+                {loggingOut ? "로그아웃 중…" : "로그아웃"}
+              </button>
+            </div>
           </div>
-
-          {isMember && (
-            <p>
-              <Link to="/admin" className="text-link">
-                점주 관리
-              </Link>
-            </p>
-          )}
 
           <section aria-labelledby="cards-h">
             <h2 id="cards-h">내 스탬프 카드</h2>
