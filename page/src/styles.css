@@ -726,6 +726,22 @@ select {
   margin: 16px 0;
 }
 
+/* Viewport minus what surrounds the panel when the tab bar sits under the sticky header. The page
+   stays tall enough to keep its scroll position, whatever the panel holds. */
+.tab-panels {
+  min-height: calc(100vh - 150px);
+  min-height: calc(100lvh - 150px);
+}
+
+/* Old content stays visible, dimmed, while its replacement loads. */
+.refreshable {
+  transition: opacity 0.15s ease;
+}
+
+.refreshable[aria-busy="true"] {
+  opacity: 0.6;
+}
+
 .tab {
   flex: 1 1 auto;
   min-height: 48px;

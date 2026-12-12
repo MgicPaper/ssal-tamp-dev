@@ -9,18 +9,26 @@ const DAYS = [7, 30];
 
 export function StatsPanel({ publicId, onAccessError }: PanelProps) {
   const [days, setDays] = useState(7);
+  // The previous period stays on screen while the next one loads, so the page keeps its height.
   const [stats, setStats] = useState<StoreStats | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
     const ac = new AbortController();
-    setStats(null);
+    setLoading(true);
     setError("");
     api.adminStats(publicId, days, ac.signal).then(
-      (data) => setStats(data),
+      (data) => {
+        setStats(data);
+        setLoading(false);
+      },
       (e: unknown) => {
         if (isAbort(e) || onAccessError(e)) return;
+        // Never leave another period's numbers next to an error.
+        setStats(null);
+        setLoading(false);
         setError(formErrorMessage(e));
       },
     );
@@ -52,7 +60,7 @@ export function StatsPanel({ publicId, onAccessError }: PanelProps) {
       {!error && !stats && <p className="hint">불러오는 중…</p>}
 
       {stats && (
-        <>
+        <div className="refreshable" aria-busy={loading}>
           <div className="table-wrap">
             <table className="stats-table">
               <caption className="sr-only">최근 {stats.days}일 발급 방식별 발급·적립 건수</caption>
@@ -85,7 +93,7 @@ export function StatsPanel({ publicId, onAccessError }: PanelProps) {
           <p className="card">
             발급된 쿠폰 <strong>{stats.coupons_issued}장</strong>
           </p>
-        </>
+        </div>
       )}
     </div>
   );

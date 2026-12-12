@@ -67,19 +67,22 @@ export function StoreAdmin({ storeName, onRenamed, onTransferred, ...props }: Pr
         ))}
       </div>
 
-      {TABS.map((t) => (
-        <div key={t.id} id={`panel-${t.id}`} role="tabpanel" aria-labelledby={`tab-${t.id}`} hidden={active !== t.id}>
-          {/* Keys and QR stay mounted so the one-time key and a live QR survive tab switches. */}
-          {t.id === "keys" && <KeysPanel {...props} />}
-          {t.id === "qr" && <ManualQrPanel {...props} onSettled={() => setLogVersion((n) => n + 1)} />}
-          {/* Log and stats mount on demand so they are fresh each time. */}
-          {t.id === "log" && active === "log" && <LogPanel {...props} refreshKey={logVersion} />}
-          {t.id === "settings" && active === "settings" && (
-            <SettingsPanel {...props} storeName={storeName} onRenamed={onRenamed} onTransferred={onTransferred} />
-          )}
-          {t.id === "stats" && active === "stats" && <StatsPanel {...props} />}
-        </div>
-      ))}
+      {/* Keeps its height while a panel is short or loading, so a tab switch never moves the page. */}
+      <div className="tab-panels">
+        {TABS.map((t) => (
+          <div key={t.id} id={`panel-${t.id}`} role="tabpanel" aria-labelledby={`tab-${t.id}`} hidden={active !== t.id}>
+            {/* Keys and QR stay mounted so the one-time key and a live QR survive tab switches. */}
+            {t.id === "keys" && <KeysPanel {...props} />}
+            {t.id === "qr" && <ManualQrPanel {...props} onSettled={() => setLogVersion((n) => n + 1)} />}
+            {/* Log and stats mount on demand so they are fresh each time. */}
+            {t.id === "log" && active === "log" && <LogPanel {...props} refreshKey={logVersion} />}
+            {t.id === "settings" && active === "settings" && (
+              <SettingsPanel {...props} storeName={storeName} onRenamed={onRenamed} onTransferred={onTransferred} />
+            )}
+            {t.id === "stats" && active === "stats" && <StatsPanel {...props} />}
+          </div>
+        ))}
+      </div>
     </>
   );
 }
